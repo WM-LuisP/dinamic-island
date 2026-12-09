@@ -1,0 +1,47 @@
+window {
+  background: transparent;
+}
+
+.pill {
+  background-color: #000;
+  color: #fff;
+  border-radius: 999px;
+  padding: 6px 20px;
+  min-width: 120px;
+  /* GTK4 no soporta cubic-bezier ni `all`: propiedades explícitas con ease */
+  transition: background-color 250ms ease,
+              padding 250ms ease,
+              border-radius 250ms ease;
+}
+
+.pill.expanded {
+  border-radius: 28px;
+  padding: 16px 24px;
+  min-width: 360px;
+}
+
+.pill button {
+  color: #fff;
+  min-height: 20px;
+  min-width: 20px;
+  padding: 0 6px;
+}
+
+.pill button.danger {
+  background-color: #c0392b;
+}
+
+.pill .dim {
+  opacity: 0.55;
+}
+
+/* Accesibilidad: respeta la preferencia del usuario de reducir movimiento */
+@media (prefers-reduced-motion: reduce) {
+  .pill {
+    transition: none;
+  }
+}
+
+.pill .warn {
+  color: #ff6b6b;
+}

@@ -1,0 +1,17 @@
+[package]
+name = "isla-dinamica"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# UI (T2): layer-shell requiere la lib C gtk4-layer-shell en el sistema
+gtk4 = { version = "0.11", features = ["v4_12"] }
+gtk4-layer-shell = "0.9"
+# Config (T8/T3b)
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+dirs = "5"
+# Control de procesos (T3b)
+nix = { version = "0.27", features = ["signal", "process"] }
+zbus = "6.6.0"
+x11rb = "0.14.0"
