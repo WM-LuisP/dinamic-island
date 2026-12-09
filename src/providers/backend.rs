@@ -15,7 +15,8 @@ fn display_type() -> String {
 }
 
 /// Píldora fija arriba-centro: anclada solo arriba, el compositor la centra.
-pub fn attach_layer_shell(window: &Window) {
+/// `monitor`: índice del monitor (0 = principal) para setups multi-monitor.
+pub fn attach_layer_shell(window: &Window, monitor: u8) {
     window.init_layer_shell();
     window.set_namespace(Some("isla-dinamica"));
     window.set_layer(Layer::Overlay);
@@ -23,6 +24,17 @@ pub fn attach_layer_shell(window: &Window) {
     window.set_margin(Edge::Top, 6);
     window.set_exclusive_zone(0);
     window.set_keyboard_mode(KeyboardMode::None);
+    use gtk4::prelude::*;
+    if let Some(display) = gtk4::gdk::Display::default() {
+        // GTK 4.24: Display::monitor() eliminado; usar el modelo de monitores
+        if let Some(m) = display
+            .monitors()
+            .item(u32::from(monitor))
+            .and_then(|o| o.downcast::<gtk4::gdk::Monitor>().ok())
+        {
+            window.set_monitor(Some(&m));
+        }
+    }
 }
 
 /// Sesión X11 (o XWayland forzado con GDK_BACKEND=x11).
@@ -31,6 +43,8 @@ pub fn is_x11() -> bool {
 }
 
 /// X arriba-centro para una ventana de `win_w` en una pantalla de `screen_w`.
+/// shortcut: usa el ancho de la pantalla raíz (todo el desktop Xinerama);
+/// centrar en un monitor concreto requeriría RANDR, se omite.
 pub fn centered_x(screen_w: i32, win_w: i32) -> i32 {
     ((screen_w - win_w) / 2).max(0)
 }

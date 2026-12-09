@@ -32,6 +32,8 @@ struct State {
     gh: HashMap<String, repos::GhStatus>,
     track: Option<media::Track>,
     expanded: bool,
+    /// Para detectar el paso compacta→expandida y hacer fade-in una sola vez.
+    prev_expanded: bool,
     /// PID con "matar" pendiente de confirmar (segundo clic).
     confirm_kill: Option<u32>,
     /// Aviso temporal (notificación, OSD, batería): (texto, hasta cuándo).
@@ -280,7 +282,9 @@ fn refresh_ports(ui: &Rc<Ui>) {
 }
 
 fn render(ui: &Rc<Ui>) {
-    let st = ui.state.borrow();
+    let mut st = ui.state.borrow_mut();
+    let just_expanded = st.expanded && !st.prev_expanded;
+    st.prev_expanded = st.expanded;
     let stopped: Vec<&Recipe> = st
         .recipes
         .iter()
@@ -347,6 +351,29 @@ fn render(ui: &Rc<Ui>) {
     ui.window
         .set_size_request(W, if st.expanded { H_EXPANDED } else { H_COLLAPSED });
     crate::providers::backend::recenter_x11(); // no-op fuera de X11
+
+    // Fade-in del detalle al expandir (~130 ms). Colapso instantáneo:
+    // animar el resize de la layer surface parpadea (riesgo conocido del plan).
+    if just_expanded && animations_enabled() {
+        ui.scroll.set_opacity(0.0);
+        let s = ui.scroll.clone();
+        glib::timeout_add_local(Duration::from_millis(16), move || {
+            let next = s.opacity() + 0.15;
+            s.set_opacity(next.min(1.0));
+            if next >= 1.0 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+}
+
+/// Respeta gtk-enable-animations (accesibilidad; el CSS ya cubre prefers-reduced-motion).
+fn animations_enabled() -> bool {
+    gtk4::Settings::default()
+        .map(|s| s.is_gtk_enable_animations())
+        .unwrap_or(true)
 }
 
 fn port_row(ui: &Rc<Ui>, p: &ports::ProcessRecipe, confirming: bool) -> GtkBox {

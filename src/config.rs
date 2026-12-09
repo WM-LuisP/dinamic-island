@@ -16,6 +16,12 @@ pub struct Config {
     /// Procesos cuyos puertos no se muestran (nombre exacto de /proc/<pid>/comm).
     #[serde(default = "default_ignorar")]
     pub ignorar: Vec<String>,
+    /// Escribe/borra el .desktop de autostart al arrancar.
+    #[serde(default)]
+    pub autostart: bool,
+    /// Índice del monitor (Wayland layer-shell); 0 = principal.
+    #[serde(default)]
+    pub monitor: u8,
 }
 
 fn default_ignorar() -> Vec<String> {
@@ -34,6 +40,8 @@ impl Default for Config {
             scan_depth: default_depth(),
             modules_active: Vec::new(),
             ignorar: default_ignorar(),
+            autostart: false,
+            monitor: 0,
         }
     }
 }
@@ -55,6 +63,8 @@ pub fn load_config() -> Result<Config, String> {
             scan_depth: default_depth(),
             modules_active: vec!["ports".to_string()],
             ignorar: default_ignorar(),
+            autostart: false,
+            monitor: 0,
         };
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -66,6 +76,33 @@ pub fn load_config() -> Result<Config, String> {
     }
     let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
     toml::from_str(&content).map_err(|e| e.to_string())
+}
+
+const AUTOSTART_MARKER: &str = "Name=Isla Dinámica";
+
+/// Sincroniza ~/.config/autostart/isla-dinamica.desktop con `enabled`.
+/// Si está desactivado, solo borra el archivo si lo escribimos nosotros.
+pub fn sync_autostart(enabled: bool, exe: &std::path::Path) -> Result<(), String> {
+    let dir = dirs::config_dir().unwrap_or_default().join("autostart");
+    sync_autostart_in(&dir, enabled, exe)
+}
+
+fn sync_autostart_in(dir: &std::path::Path, enabled: bool, exe: &std::path::Path) -> Result<(), String> {
+    let path = dir.join("isla-dinamica.desktop");
+    if !enabled {
+        if let Ok(content) = fs::read_to_string(&path) {
+            if content.contains(AUTOSTART_MARKER) {
+                fs::remove_file(&path).map_err(|e| e.to_string())?;
+            }
+        }
+        return Ok(());
+    }
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let content = format!(
+        "[Desktop Entry]\nType=Application\nName=Isla Dinámica\nExec={}\nX-GNOME-Autostart-enabled=true\n",
+        exe.display()
+    );
+    fs::write(&path, content).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -80,12 +117,16 @@ mod tests {
             scan_depth: 2,
             modules_active: vec!["ports".into(), "repos".into()],
             ignorar: vec![],
+            autostart: true,
+            monitor: 1,
         };
         let s = toml::to_string(&cfg).unwrap();
         let back: Config = toml::from_str(&s).unwrap();
         assert_eq!(back.repos, cfg.repos);
         assert_eq!(back.scan_depth, 2);
         assert_eq!(back.modules_active.len(), 2);
+        assert!(back.autostart);
+        assert_eq!(back.monitor, 1);
     }
 
     #[test]
@@ -94,5 +135,24 @@ mod tests {
         assert_eq!(cfg.scan_depth, 1);
         assert!(cfg.ignorar.contains(&"code".to_string()));
         assert!(cfg.repos.is_empty());
+        assert!(!cfg.autostart);
+        assert_eq!(cfg.monitor, 0);
+    }
+
+    #[test]
+    fn autostart_writes_and_removes_own_file() {
+        let dir = std::env::temp_dir().join(format!("isla-autostart-{}", std::process::id()));
+        let exe = std::path::Path::new("/usr/bin/isla-dinamica");
+        sync_autostart_in(&dir, true, exe).unwrap();
+        let path = dir.join("isla-dinamica.desktop");
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains("Exec=/usr/bin/isla-dinamica"));
+        sync_autostart_in(&dir, false, exe).unwrap();
+        assert!(!path.exists());
+        // ajeno: no se borra
+        std::fs::write(&path, "[Desktop Entry]\nName=Otra\n").unwrap();
+        sync_autostart_in(&dir, false, exe).unwrap();
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

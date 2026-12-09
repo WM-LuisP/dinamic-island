@@ -13,6 +13,11 @@ fn main() -> gtk4::glib::ExitCode {
 }
 
 fn build_ui(app: &Application) {
+    let cfg = config::load_config().unwrap_or_else(|e| {
+        eprintln!("ERROR al cargar config: {}", e);
+        config::Config::default()
+    });
+
     let window = Window::builder()
         .application(app)
         .title("Isla Dinámica")
@@ -23,18 +28,20 @@ fn build_ui(app: &Application) {
         .build();
 
     if backend::is_layer_shell_supported() {
-        backend::attach_layer_shell(&window);
+        backend::attach_layer_shell(&window, cfg.monitor);
     } else if backend::is_x11() {
         backend::attach_x11(&window);
     } else {
         // shortcut: GNOME Wayland sin layer-shell; posición la decide el compositor.
+        // Fallback documentado en README.md: GDK_BACKEND=x11 usa el backend X11.
         eprintln!("WARN: sin layer-shell ni X11 (¿GNOME Wayland?): ventana normal sin bordes");
     }
 
-    let cfg = config::load_config().unwrap_or_else(|e| {
-        eprintln!("ERROR al cargar config: {}", e);
-        config::Config::default()
-    });
+    if let Err(e) = config::sync_autostart(cfg.autostart, &std::env::current_exe().unwrap_or_default())
+    {
+        eprintln!("WARN autostart: {e}");
+    }
+
     ui::setup(&window, &cfg);
 
     window.present();
