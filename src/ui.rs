@@ -4,12 +4,12 @@ use gtk4::{
     glib, Align, Box as GtkBox, Button, EventControllerMotion, Label, Orientation,
     ScrolledWindow, Window,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc;
 
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::providers::recipes::{self, Recipe};
 use crate::providers::system::{self, SysEvent};
 use crate::providers::{media, ports, repos};
@@ -49,6 +49,11 @@ struct Ui {
     detail: GtkBox,
     scroll: ScrolledWindow,
     state: RefCell<State>,
+    /// Config viva: la guarda el toggle de autostart.
+    cfg: RefCell<Config>,
+    /// Altura pedida actual / objetivo, y generación de la rampa (la cancela).
+    h_target: Cell<i32>,
+    h_gen: Cell<u32>,
 }
 
 pub fn setup(window: &Window, cfg: &Config) {
@@ -87,6 +92,9 @@ pub fn setup(window: &Window, cfg: &Config) {
         summary,
         detail,
         scroll,
+        cfg: RefCell::new(cfg.clone()),
+        h_target: Cell::new(H_COLLAPSED),
+        h_gen: Cell::new(0),
         state: RefCell::new(State {
             recipes: recipes::load_recipes().unwrap_or_else(|e| {
                 eprintln!("ERROR recetas: {e}");
@@ -348,8 +356,10 @@ fn render(ui: &Rc<Ui>) {
             p.remove_css_class("expanded");
         }
     }
-    ui.window
-        .set_size_request(W, if st.expanded { H_EXPANDED } else { H_COLLAPSED });
+    animate_height(
+        ui,
+        if st.expanded { H_EXPANDED } else { H_COLLAPSED },
+    );
     crate::providers::backend::recenter_x11(); // no-op fuera de X11
 
     // Fade-in del detalle al expandir (~130 ms). Colapso instantáneo:
@@ -374,6 +384,44 @@ fn animations_enabled() -> bool {
     gtk4::Settings::default()
         .map(|s| s.is_gtk_enable_animations())
         .unwrap_or(true)
+}
+
+fn step_toward(cur: i32, target: i32, step: i32) -> i32 {
+    if cur < target {
+        (cur + step).min(target)
+    } else {
+        (cur - step).max(target)
+    }
+}
+
+/// Rampa de altura (~150 ms, pasos de 16 ms) al expandir/colapsar.
+/// shortcut: animar el resize de la layer surface puede parpadear en algunos
+/// compis; si molesta, subir el paso o desactivar con gtk-enable-animations.
+fn animate_height(ui: &Rc<Ui>, target: i32) {
+    if ui.h_target.get() == target {
+        return;
+    }
+    ui.h_target.set(target);
+    if !animations_enabled() {
+        ui.window.set_size_request(W, target);
+        return;
+    }
+    ui.h_gen.set(ui.h_gen.get() + 1);
+    let gen = ui.h_gen.get();
+    let ui2 = ui.clone();
+    glib::timeout_add_local(Duration::from_millis(16), move || {
+        if ui2.h_gen.get() != gen {
+            return glib::ControlFlow::Break; // otra rampa la sustituyó
+        }
+        let cur = ui2.window.size_request().1;
+        let next = step_toward(cur, ui2.h_target.get(), 40);
+        ui2.window.set_size_request(W, next);
+        if next == ui2.h_target.get() {
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
 }
 
 fn port_row(ui: &Rc<Ui>, p: &ports::ProcessRecipe, confirming: bool) -> GtkBox {
@@ -498,6 +546,27 @@ fn status_row(ui: &Rc<Ui>, bat: Option<system::Battery>, timer: Option<Instant>)
             ui.state.borrow_mut().timer_end = None;
         }));
     }
+    let on = ui.cfg.borrow().autostart;
+    row.append(&button(
+        ui,
+        "⚡",
+        if on {
+            "Autostart activado (se apaga al arrancar la app si lo desactivas)"
+        } else {
+            "Autostart desactivado: pulsa para arrancar con la sesión"
+        },
+        move |ui| {
+            let mut cfg = ui.cfg.borrow_mut();
+            cfg.autostart = !cfg.autostart;
+            let exe = std::env::current_exe().unwrap_or_default();
+            if let Err(e) = config::sync_autostart(cfg.autostart, &exe) {
+                eprintln!("WARN autostart: {e}");
+            }
+            if let Err(e) = config::save(&cfg) {
+                eprintln!("WARN config: {e}");
+            }
+        },
+    ));
     row
 }
 
@@ -658,4 +727,18 @@ fn label(text: &str) -> Label {
     let l = Label::new(Some(text));
     l.set_xalign(0.0);
     l
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ramp_steps_and_clamps() {
+        assert_eq!(step_toward(56, 420, 40), 96);
+        assert_eq!(step_toward(400, 420, 40), 420);
+        assert_eq!(step_toward(420, 56, 40), 380);
+        assert_eq!(step_toward(76, 56, 40), 56);
+        assert_eq!(step_toward(420, 420, 40), 420);
+    }
 }

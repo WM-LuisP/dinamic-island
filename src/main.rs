@@ -30,7 +30,7 @@ fn build_ui(app: &Application) {
     if backend::is_layer_shell_supported() {
         backend::attach_layer_shell(&window, cfg.monitor);
     } else if backend::is_x11() {
-        backend::attach_x11(&window);
+        backend::attach_x11(&window, cfg.monitor);
     } else {
         // shortcut: GNOME Wayland sin layer-shell; posición la decide el compositor.
         // Fallback documentado en README.md: GDK_BACKEND=x11 usa el backend X11.

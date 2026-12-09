@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub repos: Vec<String>,
@@ -79,6 +79,16 @@ pub fn load_config() -> Result<Config, String> {
 }
 
 const AUTOSTART_MARKER: &str = "Name=Isla Dinámica";
+
+/// Guarda la config completa en config.toml (usado por el toggle de autostart).
+pub fn save(cfg: &Config) -> Result<(), String> {
+    let path = get_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let content = toml::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    fs::write(&path, content).map_err(|e| e.to_string())
+}
 
 /// Sincroniza ~/.config/autostart/isla-dinamica.desktop con `enabled`.
 /// Si está desactivado, solo borra el archivo si lo escribimos nosotros.

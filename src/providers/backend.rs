@@ -43,8 +43,6 @@ pub fn is_x11() -> bool {
 }
 
 /// X arriba-centro para una ventana de `win_w` en una pantalla de `screen_w`.
-/// shortcut: usa el ancho de la pantalla raíz (todo el desktop Xinerama);
-/// centrar en un monitor concreto requeriría RANDR, se omite.
 pub fn centered_x(screen_w: i32, win_w: i32) -> i32 {
     ((screen_w - win_w) / 2).max(0)
 }
@@ -52,8 +50,10 @@ pub fn centered_x(screen_w: i32, win_w: i32) -> i32 {
 /// X11: GTK4 no posiciona ventanas, así que se hace con x11rb sobre la ventana
 /// ya mapeada: tipo dock, siempre encima, en todos los escritorios, fuera de la
 /// barra de tareas, centrada arriba. Se re-centra en cada cambio de tamaño.
-pub fn attach_x11(window: &Window) {
+/// El monitor sale de GDK (mismo índice que config.monitor en Wayland).
+pub fn attach_x11(window: &Window, monitor: u8) {
     use gtk4::prelude::*;
+    x11::MONITOR.with(|m| m.set(u32::from(monitor)));
     window.connect_map(|_| {
         gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(100), || {
             if let Err(e) = x11::setup() {
@@ -65,8 +65,22 @@ pub fn attach_x11(window: &Window) {
 
 pub fn recenter_x11() {
     gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(50), || {
-        let _ = x11::center();
+        let _ = x11::center(monitor_geometry());
     });
+}
+
+/// Geometría (x, y, ancho, alto) del monitor elegido vía GDK; None si no hay.
+fn monitor_geometry() -> Option<(i32, i32, i32, i32)> {
+    use gtk4::prelude::*;
+    let display = gtk4::gdk::Display::default()?;
+    let idx = x11::MONITOR.with(|m| m.get());
+    let m = display
+        .monitors()
+        .item(idx)?
+        .downcast::<gtk4::gdk::Monitor>()
+        .ok()?;
+    let g = m.geometry();
+    Some((g.x(), g.y(), g.width(), g.height()))
 }
 
 mod x11 {
@@ -81,6 +95,7 @@ mod x11 {
 
     thread_local! {
         static XID: Cell<Option<u32>> = const { Cell::new(None) };
+        pub static MONITOR: Cell<u32> = const { Cell::new(0) };
     }
 
     fn atom(conn: &impl Connection, name: &str) -> Result<u32, E> {
@@ -132,16 +147,20 @@ mod x11 {
             )?;
         }
         conn.flush()?;
-        center()
+        center(super::monitor_geometry())
     }
 
-    pub fn center() -> Result<(), E> {
+    /// `geo` = (x, y, ancho, _) del monitor elegido; sin él, pantalla raíz.
+    pub fn center(geo: Option<(i32, i32, i32, i32)>) -> Result<(), E> {
         let Some(win) = XID.with(|x| x.get()) else { return Ok(()) };
         let (conn, screen) = x11rb::connect(None)?;
-        let screen_w = i32::from(conn.setup().roots[screen].width_in_pixels);
+        let (x0, y0, area_w) = match geo {
+            Some((mx, my, mw, _)) => (mx, my, mw),
+            None => (0, 0, i32::from(conn.setup().roots[screen].width_in_pixels)),
+        };
         let geo = conn.get_geometry(win)?.reply()?;
-        let x = super::centered_x(screen_w, i32::from(geo.width));
-        conn.configure_window(win, &ConfigureWindowAux::new().x(x).y(6))?;
+        let x = x0 + super::centered_x(area_w, i32::from(geo.width));
+        conn.configure_window(win, &ConfigureWindowAux::new().x(x).y(y0 + 6))?;
         conn.flush()?;
         Ok(())
     }
