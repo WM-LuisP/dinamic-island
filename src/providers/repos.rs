@@ -134,15 +134,30 @@ pub enum Ci {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct Pr {
+    pub n: u32,
+    pub title: String,
+    /// Rama de origen del PR (para "PR de mi rama").
+    pub head: String,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct GhStatus {
-    pub prs: Vec<(u32, String)>,
+    pub prs: Vec<Pr>,
     pub ci: Ci,
 }
 
-pub fn parse_prs(out: &str) -> Vec<(u32, String)> {
+/// "12\ttitulo\tbranch" por PR.
+pub fn parse_prs(out: &str) -> Vec<Pr> {
     out.lines()
-        .filter_map(|l| l.split_once('\t'))
-        .filter_map(|(n, t)| Some((n.parse().ok()?, t.to_string())))
+        .filter_map(|l| {
+            let mut it = l.splitn(3, '\t');
+            Some(Pr {
+                n: it.next()?.parse().ok()?,
+                title: it.next()?.to_string(),
+                head: it.next().unwrap_or("").to_string(),
+            })
+        })
         .collect()
 }
 
@@ -172,8 +187,8 @@ fn gh(args: &[&str]) -> Result<String, String> {
 /// Bloquea (red): llamar fuera del hilo de UI.
 pub fn gh_status(slug: &str, branch: &str) -> Result<GhStatus, String> {
     let prs = gh(&[
-        "pr", "list", "-R", slug, "--limit", "20", "--json", "number,title",
-        "--jq", r#".[] | "\(.number)\t\(.title)""#,
+        "pr", "list", "-R", slug, "--limit", "20", "--json", "number,title,headRefName",
+        "--jq", r#".[] | "\(.number)\t\(.title)\t\(.headRefName)""#,
     ])?;
     let ci = gh(&[
         "run", "list", "-R", slug, "-b", branch, "-L", "1", "--json", "status,conclusion",
@@ -184,6 +199,91 @@ pub fn gh_status(slug: &str, branch: &str) -> Result<GhStatus, String> {
         prs: parse_prs(&prs),
         ci: parse_ci(ci.trim().trim_matches('"')),
     })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notif {
+    pub id: String,
+    pub title: String,
+    pub repo: String,
+    /// p. ej. "PullRequest", "Issue", "Release", "Discussion".
+    pub kind: String,
+}
+
+/// Notificaciones no leídas vía `gh api notifications`.
+pub fn parse_notifs(out: &str) -> Vec<Notif> {
+    out.lines()
+        .filter_map(|l| {
+            let mut it = l.splitn(4, '\t');
+            Some(Notif {
+                id: it.next()?.to_string(),
+                title: it.next()?.to_string(),
+                repo: it.next()?.to_string(),
+                kind: it.next().unwrap_or("").to_string(),
+            })
+        })
+        .collect()
+}
+
+pub fn gh_notifications() -> Result<Vec<Notif>, String> {
+    let out = gh(&[
+        "api",
+        "notifications",
+        "--jq",
+        r#".[] | select(.unread) | "\(.id)\t\(.subject.title)\t\(.repository.full_name)\t\(.subject.type)""#,
+    ])?;
+    Ok(parse_notifs(&out))
+}
+
+pub fn gh_mark_read(id: &str) -> Result<(), String> {
+    gh(&["api", "-X", "PATCH", &format!("/notifications/threads/{id}")]).map(|_| ())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Account {
+    pub login: String,
+    pub active: bool,
+}
+
+/// Parser de `gh auth status` (LC_ALL=C): login por línea "… account X",
+/// el activo viene como "- Active account: true" tras su login.
+pub fn parse_auth_status(out: &str) -> Vec<Account> {
+    let mut accounts: Vec<Account> = Vec::new();
+    let mut last: Option<usize> = None;
+    for line in out.lines() {
+        if let Some(rest) = line.split_once(" account ").map(|(_, r)| r) {
+            if let Some(login) = rest.split_whitespace().next() {
+                accounts.push(Account {
+                    login: login.to_string(),
+                    active: false,
+                });
+                last = Some(accounts.len() - 1);
+            }
+        } else if line.trim() == "- Active account: true" {
+            if let Some(i) = last {
+                accounts[i].active = true;
+            }
+        }
+    }
+    accounts
+}
+
+pub fn gh_accounts() -> Result<Vec<Account>, String> {
+    Ok(parse_auth_status(&gh(&["auth", "status"])?))
+}
+
+pub fn gh_switch(login: &str) -> Result<(), String> {
+    gh(&["auth", "switch", "--user", login]).map(|_| ())
+}
+
+/// Gate de seguridad: diálogo de contraseña del sistema (KDE/polkit).
+/// La app nunca ve contraseñas. Si polkit falla → false (fail secure).
+pub fn polkit_confirm() -> bool {
+    std::process::Command::new("pkexec")
+        .arg("/bin/true")
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -284,12 +384,36 @@ mod tests {
 
     #[test]
     fn parses_gh_outputs() {
-        let prs = parse_prs("12\tArreglar login\n7\tNueva API\n");
-        assert_eq!(prs, vec![(12, "Arreglar login".to_string()), (7, "Nueva API".to_string())]);
+        let prs = parse_prs("12\tArreglar login\tfeat/login\n7\tNueva API\t\n");
+        assert_eq!(prs.len(), 2);
+        assert_eq!(prs[0].n, 12);
+        assert_eq!(prs[0].head, "feat/login");
+        assert_eq!(prs[1].title, "Nueva API");
         assert_eq!(parse_ci("completed success"), Ci::Ok);
         assert_eq!(parse_ci("completed failure"), Ci::Failed);
         assert_eq!(parse_ci("in_progress "), Ci::Running);
         assert_eq!(parse_ci(""), Ci::None);
+    }
+
+    #[test]
+    fn parses_notifications() {
+        let out = "111\tFix login bug\torg/repo\tPullRequest\n222\tv1.2\torg/other\tRelease\n";
+        let n = parse_notifs(out);
+        assert_eq!(n.len(), 2);
+        assert_eq!(n[0].id, "111");
+        assert_eq!(n[0].kind, "PullRequest");
+        assert_eq!(n[1].repo, "org/other");
+    }
+
+    #[test]
+    fn parses_gh_accounts() {
+        let out = "github.com\n  ✓ Logged in to github.com account WM-LuisP (keyring)\n  - Active account: true\n  - Token: gho_***\n\n  ✓ Logged in to github.com account BitBro404 (keyring)\n  - Active account: false\n";
+        let accs = parse_auth_status(out);
+        assert_eq!(accs.len(), 2);
+        assert_eq!(accs[0].login, "WM-LuisP");
+        assert!(accs[0].active);
+        assert_eq!(accs[1].login, "BitBro404");
+        assert!(!accs[1].active);
     }
 
     #[test]

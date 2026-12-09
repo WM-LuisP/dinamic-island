@@ -45,3 +45,20 @@ window {
 .pill .warn {
   color: #ff6b6b;
 }
+
+/* Barra de pestañas (⚡ ♪ </>) */
+.pill .tab button {
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: transparent;
+}
+
+.pill .tab button.active {
+  background-color: #2a5cff;
+}
+
+/* Diff y log en monoespaciado con ajuste de línea */
+.pill .mono {
+  font-family: monospace;
+  font-size: 10px;
+}

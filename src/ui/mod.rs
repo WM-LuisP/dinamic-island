@@ -1,8 +1,12 @@
-// Píldora compacta/expandida: resumen en reposo, detalle con controles al pasar el ratón.
+// Píldora con3 pestañas: ⚡ ajustes rápidos, ♪ música, </> dev (git/GitHub,
+// puertos y recetas). Resumen en reposo; detalle al expandir.
+mod dev;
+mod quick;
+
 use gtk4::prelude::*;
 use gtk4::{
-    glib, Align, Box as GtkBox, Button, EventControllerMotion, Label, Orientation,
-    ScrolledWindow, Window,
+    glib, Align, Box as GtkBox, Button, Entry, EventControllerMotion, Label, Orientation,
+    ProgressBar, Scale, ScrolledWindow, Window,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -10,6 +14,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 
 use crate::config::{self, Config};
+use crate::providers::quick::{QuickMsg, QuickState};
 use crate::providers::recipes::{self, Recipe};
 use crate::providers::system::{self, SysEvent};
 use crate::providers::{media, ports, repos};
@@ -19,9 +24,19 @@ const REFRESH_PORTS_SECS: u32 = 3;
 const REFRESH_REPOS_SECS: u32 = 30;
 /// API de GitHub: polling lento para no gastar rate limit.
 const REFRESH_GH_SECS: u64 = 120;
+/// Notificaciones gh mientras la pestaña dev está visible.
+const REFRESH_NOTIFS_SECS: u64 = 300;
 const W: i32 = 360;
 const H_COLLAPSED: i32 = 56;
 const H_EXPANDED: i32 = 420;
+
+#[derive(Default, PartialEq, Clone, Copy)]
+pub enum Tab {
+    #[default]
+    Quick,
+    Media,
+    Dev,
+}
 
 #[derive(Default)]
 struct State {
@@ -31,6 +46,8 @@ struct State {
     /// Estado GitHub por ruta de repo (lo llena un hilo de fondo).
     gh: HashMap<String, repos::GhStatus>,
     track: Option<media::Track>,
+    /// Todos los reproductores MPRIS (nombre, estado).
+    players: Vec<(String, String)>,
     expanded: bool,
     /// Para detectar el paso compacta→expandida y hacer fade-in una sola vez.
     prev_expanded: bool,
@@ -40,9 +57,12 @@ struct State {
     alert: Option<(String, Instant)>,
     battery: Option<system::Battery>,
     timer_end: Option<Instant>,
+    tab: Tab,
+    quick: QuickState,
+    dev: dev::DevState,
 }
 
-struct Ui {
+pub(super) struct Ui {
     window: Window,
     ignorar: Vec<String>,
     summary: Label,
@@ -54,11 +74,27 @@ struct Ui {
     /// Altura pedida actual / objetivo, y generación de la rampa (la cancela).
     h_target: Cell<i32>,
     h_gen: Cell<u32>,
+    tabbar: GtkBox,
+    tab_btns: Vec<Button>,
+    /// Un Entry/Slider tiene el foco: congelar refresco de filas.
+    input_focused: Cell<bool>,
+    pending_render: Cell<bool>,
+    /// Resultados de acciones y sondeos de ajustes rápidos.
+    quick_out: mpsc::Sender<QuickMsg>,
+    /// Visibilidad de la pestaña (activa el sondeo del hilo).
+    quick_ctl: mpsc::Sender<bool>,
+    media_ctl: mpsc::Sender<bool>,
+    dev_out: mpsc::Sender<dev::DevMsg>,
+    dev_ctl: mpsc::Sender<bool>,
+    quick_rx: RefCell<mpsc::Receiver<QuickMsg>>,
+    dev_rx: RefCell<mpsc::Receiver<dev::DevMsg>>,
+    /// Sondeo de permisos de brillo: None = pendiente.
+    bright_w: Cell<Option<bool>>,
 }
 
 pub fn setup(window: &Window, cfg: &Config) {
     let provider = gtk4::CssProvider::new();
-    provider.load_from_string(include_str!("style.css"));
+    provider.load_from_string(include_str!("../style.css"));
     gtk4::style_context_add_provider_for_display(
         &WidgetExt::display(window),
         &provider,
@@ -82,9 +118,38 @@ pub fn setup(window: &Window, cfg: &Config) {
     scroll.set_size_request(-1, H_EXPANDED - 100);
     scroll.set_visible(false);
 
+    // Barra de pestañas: ⚡ ajustes, ♪ música, </> dev (conexiones tras Ui)
+    let tabbar = GtkBox::new(Orientation::Horizontal, 4);
+    tabbar.set_visible(false);
+    tabbar.set_halign(Align::Center);
+    let tab_btns: Vec<Button> = [("⚡", "Ajustes rápidos"), ("♪", "Música"), ("</>", "Desarrollo")]
+        .iter()
+        .map(|(icon, tip)| {
+            let b = Button::with_label(icon);
+            b.set_tooltip_text(Some(tip));
+            b.add_css_class("flat");
+            b.add_css_class("tab");
+            b
+        })
+        .collect();
+    for b in &tab_btns {
+        tabbar.append(b);
+    }
+
     vbox.append(&summary);
+    vbox.append(&tabbar);
     vbox.append(&scroll);
     window.set_child(Some(&vbox));
+
+    let (quick_out, quick_rx) = mpsc::channel::<QuickMsg>();
+    let (quick_ctl, quick_ctl_rx) = mpsc::channel::<bool>();
+    let (media_ctl, media_ctl_rx) = mpsc::channel::<bool>();
+    let (dev_out, dev_rx) = mpsc::channel::<dev::DevMsg>();
+    let (dev_ctl, dev_ctl_rx) = mpsc::channel::<bool>();
+
+    // shortcut: el escaneo de carpetas se hace una vez al arrancar; repos nuevos requieren reiniciar.
+    let repo_paths = repos::collect_repo_paths(&cfg.repos, &cfg.repo_roots, cfg.scan_depth);
+    let initial_repos = repos::list_local_repos_from(&repo_paths).unwrap_or_default();
 
     let ui = Rc::new(Ui {
         window: window.clone(),
@@ -95,7 +160,20 @@ pub fn setup(window: &Window, cfg: &Config) {
         cfg: RefCell::new(cfg.clone()),
         h_target: Cell::new(H_COLLAPSED),
         h_gen: Cell::new(0),
+        tabbar,
+        tab_btns,
+        input_focused: Cell::new(false),
+        pending_render: Cell::new(false),
+        quick_out,
+        quick_ctl,
+        media_ctl,
+        dev_out,
+        dev_ctl,
+        quick_rx: RefCell::new(quick_rx),
+        dev_rx: RefCell::new(dev_rx),
+        bright_w: Cell::new(None),
         state: RefCell::new(State {
+            repos: initial_repos,
             recipes: recipes::load_recipes().unwrap_or_else(|e| {
                 eprintln!("ERROR recetas: {e}");
                 Vec::new()
@@ -103,11 +181,12 @@ pub fn setup(window: &Window, cfg: &Config) {
             ..Default::default()
         }),
     });
-
-    // shortcut: el escaneo de carpetas se hace una vez al arrancar; repos nuevos requieren reiniciar.
-    let repo_paths = repos::collect_repo_paths(&cfg.repos, &cfg.repo_roots, cfg.scan_depth);
-    ui.state.borrow_mut().repos = repos::list_local_repos_from(&repo_paths).unwrap_or_default();
     refresh_ports(&ui);
+
+    for (i, tab) in [Tab::Quick, Tab::Media, Tab::Dev].into_iter().enumerate() {
+        let u = ui.clone();
+        ui.tab_btns[i].connect_clicked(move |_| set_tab(&u, tab));
+    }
 
     // Puertos: criterio de aceptación "aparece en ≤3 s"
     let u = ui.clone();
@@ -174,7 +253,7 @@ pub fn setup(window: &Window, cfg: &Config) {
         if let Some(end) = end {
             if Instant::now() >= end {
                 u.state.borrow_mut().timer_end = None;
-                flash(&u, "⏱ ¡Tiempo!".into(), 10);
+                flash(&u, "⏱ ¡Tiempo!", 10);
             } else {
                 render(&u);
             }
@@ -182,29 +261,44 @@ pub fn setup(window: &Window, cfg: &Config) {
         glib::ControlFlow::Continue
     });
 
-    // Música: hilo de fondo con su propia conexión D-Bus; envía solo cambios
+    // Música: hilo de fondo con su propia conexión D-Bus; envía cambios y,
+    // con la pestaña ♪ visible, posición cada segundo.
     let (mtx, mrx) = mpsc::channel();
     std::thread::spawn(move || {
         let conn = match media::session() {
             Ok(c) => c,
             Err(e) => return eprintln!("WARN {e}: sin módulo de música"),
         };
-        let mut last = None;
+        let mut last_key = None;
+        let mut active = false;
         loop {
-            let now = media::now_playing(&conn).unwrap_or(None);
-            if now != last {
-                if mtx.send(now.clone()).is_err() {
+            let tick = if active { 1 } else { 2 };
+            match media_ctl_rx.recv_timeout(Duration::from_secs(tick)) {
+                Ok(a) => active = a,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+            let now = media::now_playing(&conn, active).unwrap_or(None);
+            let key = now.as_ref().map(|t| {
+                (t.player.clone(), t.title.clone(), t.artist.clone(), t.playing)
+            });
+            if key != last_key || (active && now.is_some()) {
+                let players = media::players(&conn).unwrap_or_default();
+                if mtx.send((now.clone(), players)).is_err() {
                     return;
                 }
-                last = now;
+                last_key = key;
             }
-            std::thread::sleep(std::time::Duration::from_secs(2));
         }
     });
     let u = ui.clone();
     glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
-        if let Some(t) = mrx.try_iter().last() {
-            u.state.borrow_mut().track = t;
+        if let Some((t, players)) = mrx.try_iter().last() {
+            {
+                let mut st = u.state.borrow_mut();
+                st.track = t;
+                st.players = players;
+            }
             render(&u);
         }
         glib::ControlFlow::Continue
@@ -251,6 +345,95 @@ pub fn setup(window: &Window, cfg: &Config) {
         glib::ControlFlow::Continue
     });
 
+    // Ajustes rápidos: sondeo5 s solo con la pestaña ⚡ visible; acciones
+    // (toggles/sliders) envían por el mismo canal resultados y errores.
+    {
+        let tx = ui.quick_out.clone();
+        std::thread::spawn(move || {
+            let mut active = false;
+            loop {
+                if !active {
+                    // Oculta: bloqueada hasta que se abra la pestaña (0 llamadas).
+                    match quick_ctl_rx.recv() {
+                        Ok(a) => active = a,
+                        Err(_) => return,
+                    }
+                    continue;
+                }
+                match quick_ctl_rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(a) => active = a,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+                if tx.send(QuickMsg::State(crate::providers::quick::poll())).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    // Notificaciones gh: al abrir la pestaña </> y luego cada5 min.
+    {
+        let tx = ui.dev_out.clone();
+        std::thread::spawn(move || {
+            let mut active = false;
+            loop {
+                if !active {
+                    match dev_ctl_rx.recv() {
+                        Ok(a) => {
+                            active = a;
+                            continue;
+                        }
+                        Err(_) => return,
+                    }
+                }
+                match repos::gh_notifications() {
+                    Ok(n) => {
+                        if tx.send(dev::DevMsg::Notifs(n)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => eprintln!("WARN notifs: {e}"),
+                }
+                match dev_ctl_rx.recv_timeout(Duration::from_secs(REFRESH_NOTIFS_SECS)) {
+                    Ok(a) => active = a,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            }
+        });
+    }
+
+    // Cuentas gh una vez al arrancar (y el selector las refresca tras cambiar).
+    {
+        let tx = ui.dev_out.clone();
+        std::thread::spawn(move || {
+            let accs = repos::gh_accounts().unwrap_or_default();
+            let _ = tx.send(dev::DevMsg::Accounts(accs));
+        });
+    }
+
+    // Drenado de resultados de acciones rápidas y dev (400 ms).
+    let u = ui.clone();
+    glib::timeout_add_local(Duration::from_millis(400), move || {
+        let dev_msgs: Vec<dev::DevMsg> = u.dev_rx.borrow().try_iter().collect();
+        for m in dev_msgs {
+            dev::apply(&u, m);
+        }
+        let quick_msgs: Vec<QuickMsg> = u.quick_rx.borrow().try_iter().collect();
+        for m in quick_msgs {
+            match m {
+                QuickMsg::State(s) => {
+                    u.state.borrow_mut().quick = s;
+                    render(&u);
+                }
+                QuickMsg::Flash(t) => flash(&u, t, 3),
+                QuickMsg::Err(e) => flash(&u, format!("⚠ {e}"), 5),
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+
     let motion = EventControllerMotion::new();
     let u = ui.clone();
     motion.connect_enter(move |_, _, _| {
@@ -266,6 +449,111 @@ pub fn setup(window: &Window, cfg: &Config) {
         render(&u);
     });
     window.add_controller(motion);
+
+    render(&ui);
+}
+
+/// Un Entry con foco protegido: el texto vive en `on_change` (State) y el
+/// refresco de filas se pospone hasta perder el foco.
+pub(super) fn entry(
+    ui: &Rc<Ui>,
+    text: &str,
+    placeholder: &str,
+    on_change: impl Fn(&str) + 'static,
+) -> Entry {
+    let e = Entry::new();
+    e.set_text(text);
+    e.set_placeholder_text(Some(placeholder));
+    e.set_hexpand(true);
+    let f = gtk4::EventControllerFocus::new();
+    {
+        let u = ui.clone();
+        f.connect_enter(move |_| u.input_focused.set(true));
+    }
+    {
+        let u = ui.clone();
+        f.connect_leave(move |_| {
+            u.input_focused.set(false);
+            if u.pending_render.take() {
+                render(&u);
+            }
+        });
+    }
+    e.add_controller(f);
+    e.connect_changed(move |e| on_change(&e.text()));
+    e
+}
+
+/// Slider con throttle (150 ms) y guardia de refresco durante el arrastre.
+pub(super) fn slider(ui: &Rc<Ui>, value: u8, set: impl Fn(u8) + 'static) -> Scale {
+    let s = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
+    s.set_hexpand(true);
+    s.set_draw_value(false);
+    let set = Rc::new(set);
+    let last = Rc::new(Cell::new(Instant::now()));
+    let updating = Rc::new(Cell::new(false));
+    {
+        let set = set.clone();
+        let last = last.clone();
+        let upd = updating.clone();
+        s.connect_value_changed(move |sc| {
+            if upd.get() {
+                return;
+            }
+            if last.get().elapsed() >= Duration::from_millis(150) {
+                last.set(Instant::now());
+                set(sc.value().round().clamp(0.0, 150.0) as u8);
+            }
+        });
+    }
+    let g = gtk4::GestureClick::new();
+    {
+        let u = ui.clone();
+        g.connect_pressed(move |_, _, _, _| u.input_focused.set(true));
+    }
+    {
+        let u = ui.clone();
+        let set = set.clone();
+        g.connect_released(move |gest, _, _, _| {
+            u.input_focused.set(false);
+            if let Some(w) = gest.widget() {
+                if let Ok(sc) = w.downcast::<Scale>() {
+                    set(sc.value().round().clamp(0.0, 150.0) as u8);
+                }
+            }
+            if u.pending_render.take() {
+                render(&u);
+            }
+        });
+    }
+    s.add_controller(g);
+    updating.set(true);
+    s.set_value(f64::from(value));
+    updating.set(false);
+    s
+}
+
+/// Acción de ajustes rápidos en hilo de fondo: flash ✓ o ⚠ por el canal,
+/// y sondeo inmediato del estado si la pestaña sigue visible.
+pub(super) fn quick_action(
+    ui: &Rc<Ui>,
+    f: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ok: &str,
+) {
+    let tx = ui.quick_out.clone();
+    let ok = ok.to_string();
+    std::thread::spawn(move || {
+        let msg = match f() {
+            Ok(()) => QuickMsg::Flash(format!("✓ {ok}")),
+            Err(e) => QuickMsg::Err(e),
+        };
+        let _ = tx.send(msg);
+    });
+    let visible = {
+        let st = ui.state.borrow();
+        st.expanded && st.tab == Tab::Quick
+    };
+    let _ = ui.quick_ctl.send(visible);
 }
 
 /// Lee puertos y actualiza el pid de las recetas ya recordadas.
@@ -290,76 +578,50 @@ fn refresh_ports(ui: &Rc<Ui>) {
 }
 
 fn render(ui: &Rc<Ui>) {
-    let mut st = ui.state.borrow_mut();
-    let just_expanded = st.expanded && !st.prev_expanded;
-    st.prev_expanded = st.expanded;
-    let stopped: Vec<&Recipe> = st
-        .recipes
-        .iter()
-        .filter(|r| !st.ports.iter().any(|p| p.argv == r.argv && p.cwd == r.cwd))
-        .collect();
+    // Fase1: resumen, visibilidad y animaciones (borrow corto).
+    let (just_expanded, just_collapsed, expanded, tab) = {
+        let mut st = ui.state.borrow_mut();
+        let just_expanded = st.expanded && !st.prev_expanded;
+        let just_collapsed = !st.expanded && st.prev_expanded;
+        st.prev_expanded = st.expanded;
 
-    // Prioridad en reposo: aviso > temporizador > música > CI fallando > resumen dev
-    let ci_failed = st.gh.values().filter(|g| g.ci == repos::Ci::Failed).count();
-    let alert = st.alert.as_ref().filter(|(_, until)| Instant::now() < *until);
-    let summary = if let Some((text, _)) = alert {
-        text.clone()
-    } else if let Some(end) = st.timer_end {
-        format!("⏱ {}", mmss(end.saturating_duration_since(Instant::now())))
-    } else {
-        match &st.track {
-            Some(t) if t.playing => format!("♪ {}", t.title),
-            _ if ci_failed > 0 => format!("CI✗ en {ci_failed} repo(s)"),
-            _ => format!("{} puertos · {} repos", st.ports.len(), st.repos.len()),
-        }
+        // Prioridad en reposo: aviso > temporizador > música > CI fallando > resumen dev
+        let ci_failed = st.gh.values().filter(|g| g.ci == repos::Ci::Failed).count();
+        let alert = st.alert.as_ref().filter(|(_, until)| Instant::now() < *until);
+        let summary = if let Some((text, _)) = alert {
+            text.clone()
+        } else if let Some(end) = st.timer_end {
+            format!("⏱ {}", mmss(end.saturating_duration_since(Instant::now())))
+        } else {
+            match &st.track {
+                Some(t) if t.playing => format!("♪ {}", t.title),
+                _ if ci_failed > 0 => format!("CI✗ en {ci_failed} repo(s)"),
+                _ => format!("{} puertos · {} repos", st.ports.len(), st.repos.len()),
+            }
+        };
+        ui.summary.set_text(&summary);
+        ui.summary.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        ui.summary.set_max_width_chars(40);
+        (just_expanded, just_collapsed, st.expanded, st.tab)
     };
-    ui.summary.set_text(&summary);
-    ui.summary.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    ui.summary.set_max_width_chars(40);
 
-    while let Some(child) = ui.detail.first_child() {
-        ui.detail.remove(&child);
+    if just_expanded || just_collapsed {
+        sync_visibility(ui);
     }
 
-    if st.expanded {
-        if let Some(t) = &st.track {
-            ui.detail.append(&media_row(ui, t));
-        }
-        ui.detail.append(&status_row(ui, st.battery, st.timer_end));
-        if st.ports.is_empty() {
-            ui.detail.append(&label("sin puertos abiertos"));
-        }
-        for p in &st.ports {
-            ui.detail.append(&port_row(ui, p, st.confirm_kill == Some(p.pid)));
-        }
-        if !stopped.is_empty() {
-            ui.detail.append(&label("— detenidos —"));
-        }
-        for r in stopped {
-            ui.detail.append(&stopped_row(ui, r));
-        }
-        if !st.repos.is_empty() {
-            ui.detail.append(&label("— repos —"));
-        }
-        for r in &st.repos {
-            ui.detail.append(&repo_row(ui, r, st.gh.get(&r.path)));
-        }
-    }
-
-    ui.scroll.set_visible(st.expanded);
+    ui.tabbar.set_visible(expanded);
+    sync_tab_buttons(ui, tab);
+    ui.scroll.set_visible(expanded);
     // Expandida, el detalle ya muestra todo: el resumen solo repetiría la canción
-    ui.summary.set_visible(!st.expanded);
+    ui.summary.set_visible(!expanded);
     if let Some(p) = ui.window.child() {
-        if st.expanded {
+        if expanded {
             p.add_css_class("expanded");
         } else {
             p.remove_css_class("expanded");
         }
     }
-    animate_height(
-        ui,
-        if st.expanded { H_EXPANDED } else { H_COLLAPSED },
-    );
+    animate_height(ui, if expanded { H_EXPANDED } else { H_COLLAPSED });
     crate::providers::backend::recenter_x11(); // no-op fuera de X11
 
     // Fade-in del detalle al expandir (~130 ms). Colapso instantáneo:
@@ -376,6 +638,91 @@ fn render(ui: &Rc<Ui>) {
                 glib::ControlFlow::Continue
             }
         });
+    }
+
+    if !expanded {
+        return;
+    }
+    // Un Entry/Slider tiene el foco: no reconstruir (se pierde la selección);
+    // el texto vive en State y el refresco se hace al salir del foco.
+    if ui.input_focused.get() {
+        ui.pending_render.set(true);
+        return;
+    }
+
+    while let Some(child) = ui.detail.first_child() {
+        ui.detail.remove(&child);
+    }
+    match tab {
+        Tab::Quick => quick::build(ui),
+        Tab::Media => media_tab(ui),
+        Tab::Dev => dev::build(ui),
+    }
+}
+
+/// Activa solo el sondeo de la pestaña visible (ahorro de CPU en reposo).
+fn sync_visibility(ui: &Rc<Ui>) {
+    let (expanded, tab) = {
+        let st = ui.state.borrow();
+        (st.expanded, st.tab)
+    };
+    let _ = ui.quick_ctl.send(expanded && tab == Tab::Quick);
+    let _ = ui.media_ctl.send(expanded && tab == Tab::Media);
+    let _ = ui.dev_ctl.send(expanded && tab == Tab::Dev);
+}
+
+fn set_tab(ui: &Rc<Ui>, tab: Tab) {
+    if ui.state.borrow().tab == tab {
+        return;
+    }
+    ui.state.borrow_mut().tab = tab;
+    sync_visibility(ui);
+    render(ui);
+}
+
+/// Pinta la pestaña activa (botón con clase .active).
+fn sync_tab_buttons(ui: &Rc<Ui>, tab: Tab) {
+    for (i, b) in ui.tab_btns.iter().enumerate() {
+        let active = matches!((i, tab), (0, Tab::Quick) | (1, Tab::Media) | (2, Tab::Dev));
+        if active {
+            b.add_css_class("active");
+        } else {
+            b.remove_css_class("active");
+        }
+    }
+}
+
+/// Pestaña ♪: controles + progreso + otros reproductores.
+fn media_tab(ui: &Rc<Ui>) {
+    let (track, players) = {
+        let st = ui.state.borrow();
+        (st.track.clone(), st.players.clone())
+    };
+    match &track {
+        Some(t) => {
+            ui.detail.append(&media_row(ui, t));
+            if t.len_us > 0 {
+                let pb = ProgressBar::new();
+                pb.set_fraction((t.pos_us as f64 / t.len_us as f64).clamp(0.0, 1.0));
+                let fmt = |us: u64| mmss(Duration::from_secs(us / 1_000_000));
+                pb.set_tooltip_text(Some(&format!(
+                    "{} / {}",
+                    fmt(t.pos_us),
+                    fmt(t.len_us)
+                )));
+                ui.detail.append(&pb);
+            }
+        }
+        None => ui.detail.append(&label("sin reproducción")),
+    }
+    if players.len() > 1 {
+        ui.detail.append(&label("— reproductores —"));
+        for (name, status) in &players {
+            let short = name
+                .strip_prefix("org.mpris.MediaPlayer2.")
+                .unwrap_or(name);
+            ui.detail.append(&label(&format!("{short} · {status}")));
+        }
     }
 }
 
@@ -424,7 +771,7 @@ fn animate_height(ui: &Rc<Ui>, target: i32) {
     });
 }
 
-fn port_row(ui: &Rc<Ui>, p: &ports::ProcessRecipe, confirming: bool) -> GtkBox {
+pub(super) fn port_row(ui: &Rc<Ui>, p: &ports::ProcessRecipe, confirming: bool) -> GtkBox {
     let paused = recipes::proc_state(p.pid) == Some('T');
     let row = GtkBox::new(Orientation::Horizontal, 4);
     let text = label(&format!(
@@ -510,7 +857,8 @@ fn on_sys_event(ui: &Rc<Ui>, ev: SysEvent) {
 }
 
 /// Muestra `text` en la píldora `secs` segundos y luego vuelve a lo anterior.
-fn flash(ui: &Rc<Ui>, text: String, secs: u64) {
+pub(super) fn flash(ui: &Rc<Ui>, text: impl Into<String>, secs: u64) {
+    let text = text.into();
     let d = Duration::from_secs(secs);
     ui.state.borrow_mut().alert = Some((text, Instant::now() + d));
     render(ui);
@@ -518,12 +866,12 @@ fn flash(ui: &Rc<Ui>, text: String, secs: u64) {
     glib::timeout_add_local_once(d + Duration::from_millis(50), move || render(&u));
 }
 
-fn mmss(d: Duration) -> String {
+pub(super) fn mmss(d: Duration) -> String {
     let s = d.as_secs();
     format!("{:02}:{:02}", s / 60, s % 60)
 }
 
-fn status_row(ui: &Rc<Ui>, bat: Option<system::Battery>, timer: Option<Instant>) -> GtkBox {
+pub(super) fn status_row(ui: &Rc<Ui>, bat: Option<system::Battery>, timer: Option<Instant>) -> GtkBox {
     let row = GtkBox::new(Orientation::Horizontal, 4);
     let bat_text = bat.map_or(String::new(), |b| {
         format!("{} {}%", if b.plugged { "🔌" } else { "🔋" }, b.percent)
@@ -570,7 +918,7 @@ fn status_row(ui: &Rc<Ui>, bat: Option<system::Battery>, timer: Option<Instant>)
     row
 }
 
-fn media_row(ui: &Rc<Ui>, t: &media::Track) -> GtkBox {
+pub(super) fn media_row(ui: &Rc<Ui>, t: &media::Track) -> GtkBox {
     let row = GtkBox::new(Orientation::Horizontal, 4);
     let text = label(&if t.artist.is_empty() {
         format!("♪ {}", t.title)
@@ -595,58 +943,7 @@ fn media_row(ui: &Rc<Ui>, t: &media::Track) -> GtkBox {
     row
 }
 
-fn repo_row(ui: &Rc<Ui>, r: &repos::RepoState, gh: Option<&repos::GhStatus>) -> GtkBox {
-    let mut marks = String::new();
-    if r.is_dirty {
-        marks.push_str("●dirty ");
-    }
-    if r.ahead > 0 {
-        marks.push_str(&format!("↑{} ", r.ahead));
-    }
-    if r.behind > 0 {
-        marks.push_str(&format!("↓{} ", r.behind));
-    }
-    let mut tip = r.path.clone();
-    if let Some(g) = gh {
-        marks.push_str(match g.ci {
-            repos::Ci::Ok => "CI✓ ",
-            repos::Ci::Failed => "CI✗ ",
-            repos::Ci::Running => "CI… ",
-            repos::Ci::None => "",
-        });
-        if !g.prs.is_empty() {
-            marks.push_str(&format!("PR:{} ", g.prs.len()));
-            for (n, t) in &g.prs {
-                tip.push_str(&format!("\n#{n} {t}"));
-            }
-        }
-    }
-    let row = GtkBox::new(Orientation::Horizontal, 4);
-    let text = label(&format!("{}  {}  {}", r.name, r.branch, marks.trim_end()));
-    text.set_hexpand(true);
-    text.set_tooltip_text(Some(&tip));
-    if gh.is_some_and(|g| g.ci == repos::Ci::Failed) {
-        text.add_css_class("warn");
-    }
-    row.append(&text);
-
-    if let Some(slug) = r.remote_url.as_deref().and_then(repos::github_slug) {
-        row.append(&button(ui, "↗", "Abrir en GitHub", move |_| {
-            let url = format!("https://github.com/{slug}");
-            in_background(move || open_url(&url))
-        }));
-    }
-    if r.behind > 0 {
-        let path = r.path.clone();
-        row.append(&button(ui, "⇣", "git pull --ff-only", move |_| {
-            let path = path.clone();
-            in_background(move || repos::pull(&path))
-        }));
-    }
-    row
-}
-
-fn open_url(url: &str) -> Result<(), String> {
+pub(super) fn open_url(url: &str) -> Result<(), String> {
     std::process::Command::new("xdg-open")
         .arg(url)
         .spawn()
@@ -656,7 +953,7 @@ fn open_url(url: &str) -> Result<(), String> {
         .map_err(|e| format!("xdg-open: {e}"))
 }
 
-fn stopped_row(ui: &Rc<Ui>, r: &Recipe) -> GtkBox {
+pub(super) fn stopped_row(ui: &Rc<Ui>, r: &Recipe) -> GtkBox {
     let row = GtkBox::new(Orientation::Horizontal, 4);
     let text = label(&format!(":{}  {}", r.port, r.name));
     text.set_hexpand(true);
@@ -679,7 +976,7 @@ fn stopped_row(ui: &Rc<Ui>, r: &Recipe) -> GtkBox {
 }
 
 /// Botón que ejecuta la acción y repinta.
-fn button(ui: &Rc<Ui>, text: &str, tip: &str, action: impl Fn(&Rc<Ui>) + 'static) -> Button {
+pub(super) fn button(ui: &Rc<Ui>, text: &str, tip: &str, action: impl Fn(&Rc<Ui>) + 'static) -> Button {
     let b = Button::with_label(text);
     b.set_tooltip_text(Some(tip));
     b.set_valign(Align::Center);
@@ -715,7 +1012,7 @@ fn signal(pid: u32, action: &str) {
 }
 
 /// Reiniciar/iniciar bloquean (esperan al proceso): fuera del hilo de UI.
-fn in_background(f: impl FnOnce() -> Result<(), String> + Send + 'static) {
+pub(super) fn in_background(f: impl FnOnce() -> Result<(), String> + Send + 'static) {
     std::thread::spawn(move || {
         if let Err(e) = f() {
             eprintln!("ERROR {e}");
@@ -723,7 +1020,7 @@ fn in_background(f: impl FnOnce() -> Result<(), String> + Send + 'static) {
     });
 }
 
-fn label(text: &str) -> Label {
+pub(super) fn label(text: &str) -> Label {
     let l = Label::new(Some(text));
     l.set_xalign(0.0);
     l

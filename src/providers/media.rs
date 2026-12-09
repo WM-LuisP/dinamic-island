@@ -13,6 +13,9 @@ pub struct Track {
     pub title: String,
     pub artist: String,
     pub playing: bool,
+    /// Posición y duración en µs (0 = desconocido; solo con pestaña música activa).
+    pub pos_us: u64,
+    pub len_us: u64,
 }
 
 /// Prioridad: el que suena; si ninguno, el pausado. (nombre, PlaybackStatus)
@@ -27,7 +30,8 @@ async fn player_proxy<'a>(conn: &'a Connection, name: &str) -> zbus::Result<Prox
     Proxy::new(conn, name.to_string(), PATH, IFACE).await
 }
 
-async fn now_playing_async(conn: &Connection) -> zbus::Result<Option<Track>> {
+/// Todos los reproductores MPRIS y su estado.
+async fn list_players_async(conn: &Connection) -> zbus::Result<Vec<(String, String)>> {
     let dbus = zbus::fdo::DBusProxy::new(conn).await?;
     let mut players = Vec::new();
     for name in dbus.list_names().await? {
@@ -38,6 +42,26 @@ async fn now_playing_async(conn: &Connection) -> zbus::Result<Option<Track>> {
         let status: String = p.get_property("PlaybackStatus").await.unwrap_or_default();
         players.push((name.to_string(), status));
     }
+    Ok(players)
+}
+
+pub fn players(conn: &Connection) -> Result<Vec<(String, String)>, String> {
+    zbus::block_on(list_players_async(conn)).map_err(|e| format!("MPRIS: {e}"))
+}
+
+fn meta_u64(meta: &HashMap<String, OwnedVariant>, key: &str) -> u64 {
+    meta.get(key)
+        .and_then(|v| u64::try_from(v.try_clone().ok()?).ok())
+        .or_else(|| {
+            meta.get(key)
+                .and_then(|v| i64::try_from(v.try_clone().ok()?).ok())
+                .map(|n| n.max(0) as u64)
+        })
+        .unwrap_or(0)
+}
+
+async fn now_playing_async(conn: &Connection, want_pos: bool) -> zbus::Result<Option<Track>> {
+    let players = list_players_async(conn).await?;
     let Some((name, status)) = pick_player(&players) else {
         return Ok(None);
     };
@@ -52,12 +76,28 @@ async fn now_playing_async(conn: &Connection) -> zbus::Result<Option<Track>> {
         .and_then(|v| Vec::<String>::try_from(v.try_clone().ok()?).ok())
         .map(|a| a.join(", "))
         .unwrap_or_default();
+    let len_us = meta_u64(&meta, "mpris:length");
+    let pos_us = if want_pos {
+        p.get_property::<i64>("Position")
+            .await
+            .map(|n| n.max(0) as u64)
+            .unwrap_or(0)
+    } else {
+        0
+    };
     Ok(Some(Track {
         player: name.clone(),
         title: clean_title(&title).to_string(),
         artist,
         playing: status == "Playing",
+        pos_us,
+        len_us,
     }))
+}
+
+/// `want_pos`: pide también Position (llamada extra; solo con la pestaña música abierta).
+pub fn now_playing(conn: &Connection, want_pos: bool) -> Result<Option<Track>, String> {
+    zbus::block_on(now_playing_async(conn, want_pos)).map_err(|e| format!("MPRIS: {e}"))
 }
 
 /// Quita el contador de notificaciones que los navegadores anteponen: "(645) Canción".
@@ -74,10 +114,6 @@ pub fn clean_title(t: &str) -> &str {
 
 pub fn session() -> Result<Connection, String> {
     zbus::block_on(Connection::session()).map_err(|e| format!("D-Bus sesión: {e}"))
-}
-
-pub fn now_playing(conn: &Connection) -> Result<Option<Track>, String> {
-    zbus::block_on(now_playing_async(conn)).map_err(|e| format!("MPRIS: {e}"))
 }
 
 /// `method`: "PlayPause", "Next" o "Previous".
@@ -103,7 +139,8 @@ mod tests {
     #[ignore]
     fn live_mpris() {
         let conn = session().unwrap();
-        println!("ahora suena: {:?}", now_playing(&conn).unwrap());
+        println!("ahora suena: {:?}", now_playing(&conn, true).unwrap());
+        println!("reproductores: {:?}", players(&conn).unwrap());
     }
 
     #[test]
