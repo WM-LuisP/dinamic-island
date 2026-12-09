@@ -108,9 +108,9 @@ pub(super) fn build(ui: &Rc<Ui>) {
 
 /// Lista de repos para abrir el panel + clonado.
 fn list_repos(ui: &Rc<Ui>, st: &State) {
-    ui.detail.append(&label("— repos —"));
+    let card = section("📁 REPOS");
     if st.repos.is_empty() {
-        ui.detail.append(&label("sin repos configurados"));
+        card.append(&label("sin repos configurados"));
     }
     for r in &st.repos {
         let row = GtkBox::new(Orientation::Horizontal, 6);
@@ -129,10 +129,11 @@ fn list_repos(ui: &Rc<Ui>, st: &State) {
         row.append(&button(ui, "›", "Abrir panel", move |ui| {
             open(ui, &path);
         }));
-        ui.detail.append(&row);
+        card.append(&row);
     }
+    ui.detail.append(&card);
 
-    ui.detail.append(&label("— clonar —"));
+    let card = section("⬇ CLONAR");
     let url = st.dev.compose.clone();
     let e = entry(ui, &url, "URL del repo", |t| {
         // el texto vive en State; se lee al pulsar (evita perder el foco)
@@ -142,8 +143,8 @@ fn list_repos(ui: &Rc<Ui>, st: &State) {
         let u = ui.clone();
         e.connect_changed(move |e| u.state.borrow_mut().dev.compose = e.text().to_string());
     }
-    ui.detail.append(&e);
-    ui.detail.append(&button(ui, "⬇ clonar", "git clone", move |ui| {
+    card.append(&e);
+    card.append(&button(ui, "⬇ clonar", "git clone", move |ui| {
         let url = ui.state.borrow().dev.compose.trim().to_string();
         if url.is_empty() {
             flash(ui, "⚠ pega una URL", 3);
@@ -157,6 +158,7 @@ fn list_repos(ui: &Rc<Ui>, st: &State) {
         ui.state.borrow_mut().dev.compose.clear();
         dev_action(ui, move || gitops::clone(&url, &dest), "clonado");
     }));
+    ui.detail.append(&card);
 }
 
 /// Panel completo del repo seleccionado.
@@ -167,17 +169,16 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
     };
     let gh = st.gh.get(path);
 
-    // Cabecera: nombre + volver
+    // Cabecera + estado
+    let card = section("📋 ESTADO");
     let head = GtkBox::new(Orientation::Horizontal, 6);
     head.append(&label(&format!("</> {}", r.name)));
     head.append(&button(ui, "←", "Volver a la lista", |ui| {
         ui.state.borrow_mut().dev.repo = None;
         render(ui);
     }));
-    ui.detail.append(&head);
-
-    // Estado
-    ui.detail.append(&label(&format!(
+    card.append(&head);
+    card.append(&label(&format!(
         " {}{} ↑{} ↓{}",
         r.branch,
         if r.is_dirty { " ●" } else { "" },
@@ -191,17 +192,19 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
             repos::Ci::Running => "CI …",
             repos::Ci::None => "CI –",
         };
-        ui.detail.append(&label(&format!("{ci} · {} PR", g.prs.len())));
+        card.append(&label(&format!("{ci} · {} PR", g.prs.len())));
     }
+    ui.detail.append(&card);
 
     // Commit: entry protegido (texto en State) + acciones
+    let card = section("✔ ACCIONES");
     let compose = st.dev.compose.clone();
     let e = entry(ui, &compose, "mensaje de commit", |_| {});
     {
         let u = ui.clone();
         e.connect_changed(move |e| u.state.borrow_mut().dev.compose = e.text().to_string());
     }
-    ui.detail.append(&e);
+    card.append(&e);
 
     let row = GtkBox::new(Orientation::Horizontal, 6);
     let path_c = path.to_string();
@@ -230,13 +233,13 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
         let path = path_c.clone();
         dev_action(ui, move || gitops::fetch(&path), "fetch");
     }));
-    ui.detail.append(&row);
+    card.append(&row);
 
     // Descartar cambios: 2 clics (irreversible)
     let confirming = st.dev.confirm_discard;
     let txt = if confirming { "⚠ ¿seguro? pulsa otra vez" } else { "🗑 descartar" };
     let path_c = path.to_string();
-    ui.detail.append(&button(
+    card.append(&button(
         ui,
         txt,
         "reset --hard + clean -fd (irreversible)",
@@ -251,11 +254,12 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
             dev_action(ui, move || gitops::discard(&path), "cambios descartados");
         },
     ));
+    ui.detail.append(&card);
 
     // Ramas: cambiar (2º clic sobre la actual no hace nada) + crear
-    ui.detail.append(&label("— ramas —"));
+    let card = section("🌿 RAMAS");
     if st.dev.branches.is_empty() {
-        ui.detail.append(&label("cargando ramas…"));
+        card.append(&label("cargando ramas…"));
     }
     for b in &st.dev.branches {
         let mark = if b.current { "⌂ " } else { "  " };
@@ -278,12 +282,12 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
                 );
             }));
         }
-        ui.detail.append(&row);
+        card.append(&row);
     }
     let new_branch = entry(ui, "", "nombre de rama nueva", |_| {});
-    ui.detail.append(&new_branch);
+    card.append(&new_branch);
     let path_c = path.to_string();
-    ui.detail.append(&button(ui, "+ crear rama", "git checkout -b", move |ui| {
+    card.append(&button(ui, "+ crear rama", "git checkout -b", move |ui| {
         let name = new_branch.text().to_string();
         if name.trim().is_empty() {
             flash(ui, "⚠ escribe un nombre", 3);
@@ -296,34 +300,41 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
             "rama creada",
         );
     }));
+    ui.detail.append(&card);
 
     // PR de mi rama + PRs abiertos
     if let Some(g) = gh {
         let mine: Vec<&repos::Pr> = g.prs.iter().filter(|p| p.head == r.branch).collect();
-        if let Some(p) = mine.first() {
-            let url = format!("https://github.com/{}/pull/{}", slug_of(r), p.n);
-            ui.detail.append(&label(&format!("PR de esta rama: #{} {}", p.n, p.title)));
-            ui.detail.append(&button(ui, "↗ abrir PR", "github.com", move |_| {
-                let _ = open_url(&url);
-            }));
-        }
         let others: Vec<&repos::Pr> = g.prs.iter().filter(|p| p.head != r.branch).collect();
-        if !others.is_empty() {
-            ui.detail.append(&label("— otros PR —"));
-            for p in others.iter().take(5) {
+        if !mine.is_empty() || !others.is_empty() {
+            let card = section("🐙 PRS Y CI");
+            if let Some(p) = mine.first() {
                 let url = format!("https://github.com/{}/pull/{}", slug_of(r), p.n);
-                let row = GtkBox::new(Orientation::Horizontal, 6);
-                row.append(&label(&format!("#{} {}", p.n, truncate(&p.title, 26))));
-                row.append(&button(ui, "↗", "Abrir PR", move |_| {
+                card.append(&label(&format!("PR de esta rama: #{} {}", p.n, p.title)));
+                card.append(&button(ui, "↗ abrir PR", "github.com", move |_| {
                     let _ = open_url(&url);
                 }));
-                ui.detail.append(&row);
             }
+            if !others.is_empty() {
+                let sub = label("otros PR");
+                sub.add_css_class("dim");
+                card.append(&sub);
+                for p in others.iter().take(5) {
+                    let url = format!("https://github.com/{}/pull/{}", slug_of(r), p.n);
+                    let row = GtkBox::new(Orientation::Horizontal, 6);
+                    row.append(&label(&format!("#{} {}", p.n, truncate(&p.title, 26))));
+                    row.append(&button(ui, "↗", "Abrir PR", move |_| {
+                        let _ = open_url(&url);
+                    }));
+                    card.append(&row);
+                }
+            }
+            ui.detail.append(&card);
         }
     }
 
     // Log: últimos 20 commits, diff al pulsar (2º clic lo cierra)
-    ui.detail.append(&label("— commits —"));
+    let card = section("📜 HISTORIAL");
     match gitops::log(path, 20) {
         Ok(log) => {
             let shown = st.dev.diff.as_ref().map(|(h, _)| h.clone());
@@ -356,10 +367,10 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
                     },
                 );
                 b.set_halign(Align::Start);
-                ui.detail.append(&b);
+                card.append(&b);
             }
         }
-        Err(e) => ui.detail.append(&label(&format!("⚠ {e}"))),
+        Err(e) => card.append(&label(&format!("⚠ {e}"))),
     }
     if let Some((hash, text)) = &st.dev.diff {
         let l = Label::new(Some(text));
@@ -367,12 +378,13 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
         l.set_selectable(true);
         l.add_css_class("mono");
         l.set_tooltip_text(Some(hash));
-        ui.detail.append(&l);
+        card.append(&l);
     }
+    ui.detail.append(&card);
 
     // Notificaciones gh (marcar leído)
     if !st.dev.notifs.is_empty() {
-        ui.detail.append(&label("— avisos gh —"));
+        let card = section("🔔 AVISOS GH");
         for n in st.dev.notifs.iter().take(5) {
             let row = GtkBox::new(Orientation::Horizontal, 6);
             row.append(&label(&format!("• {} ({})", truncate(&n.title, 28), n.kind)));
@@ -385,14 +397,15 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
                     "leído",
                 );
             }));
-            ui.detail.append(&row);
+            card.append(&row);
         }
+        ui.detail.append(&card);
     }
 
     // Cuentas gh: cambio con gate de contraseña (polkit / sistema KDE)
-    ui.detail.append(&label("— cuenta gh —"));
+    let card = section("👤 CUENTA GH");
     if st.dev.accounts.is_empty() {
-        ui.detail.append(&label("(sin cuentas gh)"));
+        card.append(&label("(sin cuentas gh)"));
     }
     for a in &st.dev.accounts {
         let row = GtkBox::new(Orientation::Horizontal, 6);
@@ -424,16 +437,17 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
                 });
             }));
         }
-        ui.detail.append(&row);
+        card.append(&row);
     }
+    ui.detail.append(&card);
 
     // Puertos y recetas al final (decisión del plan)
-    ui.detail.append(&label("— puertos —"));
+    let card = section("🔌 PUERTOS Y RECETAS");
     if st.ports.is_empty() {
-        ui.detail.append(&label("sin puertos abiertos"));
+        card.append(&label("sin puertos abiertos"));
     }
     for p in &st.ports {
-        ui.detail.append(&port_row(ui, p, st.confirm_kill == Some(p.pid)));
+        card.append(&port_row(ui, p, st.confirm_kill == Some(p.pid)));
     }
     let stopped: Vec<&Recipe> = st
         .recipes
@@ -441,11 +455,14 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
         .filter(|r| !st.ports.iter().any(|p| p.argv == r.argv && p.cwd == r.cwd))
         .collect();
     if !stopped.is_empty() {
-        ui.detail.append(&label("— detenidos —"));
+        let sub = label("detenidos");
+        sub.add_css_class("dim");
+        card.append(&sub);
     }
     for r in stopped {
-        ui.detail.append(&stopped_row(ui, r));
+        card.append(&stopped_row(ui, r));
     }
+    ui.detail.append(&card);
 }
 
 fn slug_of(r: &repos::RepoState) -> String {

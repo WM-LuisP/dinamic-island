@@ -106,9 +106,10 @@ pub fn setup(window: &Window, cfg: &Config) {
 
     let summary = Label::new(None);
     summary.set_xalign(0.0);
+    summary.add_css_class("summary");
     summary.set_tooltip_text(Some("Isla Dinámica: actividad en vivo del sistema"));
 
-    let detail = GtkBox::new(Orientation::Vertical, 4);
+    let detail = GtkBox::new(Orientation::Vertical, 8);
     // Lista con scroll: sin él, muchos puertos desbordan la píldora
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -120,6 +121,7 @@ pub fn setup(window: &Window, cfg: &Config) {
 
     // Barra de pestañas: ⚡ ajustes, ♪ música, </> dev (conexiones tras Ui)
     let tabbar = GtkBox::new(Orientation::Horizontal, 4);
+    tabbar.add_css_class("tab"); // el CSS `.tab button` necesita la clase en la caja
     tabbar.set_visible(false);
     tabbar.set_halign(Align::Center);
     let tab_btns: Vec<Button> = [("⚡", "Ajustes rápidos"), ("♪", "Música"), ("</>", "Desarrollo")]
@@ -128,7 +130,6 @@ pub fn setup(window: &Window, cfg: &Config) {
             let b = Button::with_label(icon);
             b.set_tooltip_text(Some(tip));
             b.add_css_class("flat");
-            b.add_css_class("tab");
             b
         })
         .collect();
@@ -700,7 +701,8 @@ fn media_tab(ui: &Rc<Ui>) {
     };
     match &track {
         Some(t) => {
-            ui.detail.append(&media_row(ui, t));
+            let card = section("♪ REPRODUCIENDO");
+            card.append(&media_row(ui, t));
             if t.len_us > 0 {
                 let pb = ProgressBar::new();
                 pb.set_fraction((t.pos_us as f64 / t.len_us as f64).clamp(0.0, 1.0));
@@ -710,19 +712,21 @@ fn media_tab(ui: &Rc<Ui>) {
                     fmt(t.pos_us),
                     fmt(t.len_us)
                 )));
-                ui.detail.append(&pb);
+                card.append(&pb);
             }
+            ui.detail.append(&card);
         }
         None => ui.detail.append(&label("sin reproducción")),
     }
     if players.len() > 1 {
-        ui.detail.append(&label("— reproductores —"));
+        let card = section("🎧 REPRODUCTORES");
         for (name, status) in &players {
             let short = name
                 .strip_prefix("org.mpris.MediaPlayer2.")
                 .unwrap_or(name);
-            ui.detail.append(&label(&format!("{short} · {status}")));
+            card.append(&label(&format!("{short} · {status}")));
         }
+        ui.detail.append(&card);
     }
 }
 
@@ -1024,6 +1028,17 @@ pub(super) fn label(text: &str) -> Label {
     let l = Label::new(Some(text));
     l.set_xalign(0.0);
     l
+}
+
+/// Sección con cabecera: tarjeta `.card` + título `.sec-title`.
+/// Se le añaden las filas y luego se agrega a `detail`.
+pub(super) fn section(title: &str) -> GtkBox {
+    let card = GtkBox::new(Orientation::Vertical, 6);
+    card.add_css_class("card");
+    let head = label(title);
+    head.add_css_class("sec-title");
+    card.append(&head);
+    card
 }
 
 #[cfg(test)]

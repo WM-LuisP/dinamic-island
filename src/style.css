@@ -16,23 +16,132 @@ window {
 
 .pill.expanded {
   border-radius: 28px;
-  padding: 16px 24px;
+  padding: 14px 16px;
   min-width: 360px;
+  background-image: linear-gradient(to bottom, #0b0c10, #000);
 }
 
+/* Resumen en reposo */
+.pill .summary {
+  font-weight: bold;
+}
+
+/* --- Secciones (tarjetas) --- */
+.pill .card {
+  background-color: #15161c;
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 14px;
+  padding: 8px 12px 10px;
+}
+
+.pill .sec-title {
+  font-size: 10px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  color: #8b93a7;
+}
+
+/* --- Botones: pastilla con hover/focus --- */
 .pill button {
   color: #fff;
-  min-height: 20px;
-  min-width: 20px;
-  padding: 0 6px;
+  min-height: 22px;
+  min-width: 22px;
+  padding: 0 10px;
+  border-radius: 11px;
+  background-color: rgba(255,255,255,0.10);
+  transition: background-color 150ms ease;
+}
+
+.pill button:hover {
+  background-color: rgba(255,255,255,0.19);
+}
+
+.pill button:focus {
+  background-color: rgba(42,92,255,0.44);
 }
 
 .pill button.danger {
   background-color: #c0392b;
 }
 
+/* --- Sliders (volumen/brillo) --- */
+.pill .scale trough {
+  background-color: rgba(255,255,255,0.12);
+  border-radius: 6px;
+  min-height: 6px;
+}
+
+.pill .scale highlight {
+  background-color: #4f8cff;
+  border-radius: 6px;
+}
+
+.pill .scale slider {
+  background-color: #fff;
+  border: none;
+  border-radius: 999px;
+  min-width: 12px;
+  min-height: 12px;
+}
+
+/* --- Barra de progreso (música) --- */
+.pill progressbar trough {
+  background-color: rgba(255,255,255,0.12);
+  border-radius: 6px;
+  min-height: 6px;
+}
+
+.pill progressbar progress {
+  background-color: #4f8cff;
+  border-radius: 6px;
+}
+
+/* --- Entries (commit, clonado, rama) --- */
+.pill entry {
+  background-color: #0e0f14;
+  border: 1px solid rgba(255,255,255,0.10);
+  border-radius: 10px;
+  padding: 4px 8px;
+  min-height: 22px;
+}
+
+.pill entry:focus {
+  border-color: #2a5cff;
+}
+
+/* --- Barra de pestañas (segmented control) --- */
+.pill .tab {
+  background-color: rgba(255,255,255,0.07);
+  border-radius: 14px;
+  padding: 2px;
+}
+
+.pill .tab button {
+  padding: 3px 14px;
+  border-radius: 12px;
+  background: transparent;
+}
+
+.pill .tab button:hover {
+  background-color: rgba(255,255,255,0.09);
+}
+
+.pill .tab button.active {
+  background-color: #2a5cff;
+}
+
 .pill .dim {
   opacity: 0.55;
+}
+
+.pill .warn {
+  color: #ff6b6b;
+}
+
+/* Diff y log en monoespaciado con ajuste de línea */
+.pill .mono {
+  font-family: monospace;
+  font-size: 10px;
 }
 
 /* Accesibilidad: respeta la preferencia del usuario de reducir movimiento */
@@ -40,25 +149,8 @@ window {
   .pill {
     transition: none;
   }
-}
 
-.pill .warn {
-  color: #ff6b6b;
-}
-
-/* Barra de pestañas (⚡ ♪ </>) */
-.pill .tab button {
-  padding: 2px 10px;
-  border-radius: 12px;
-  background: transparent;
-}
-
-.pill .tab button.active {
-  background-color: #2a5cff;
-}
-
-/* Diff y log en monoespaciado con ajuste de línea */
-.pill .mono {
-  font-family: monospace;
-  font-size: 10px;
+  .pill button {
+    transition: none;
+  }
 }

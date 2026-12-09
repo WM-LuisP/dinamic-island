@@ -10,10 +10,13 @@ pub(super) fn build(ui: &Rc<Ui>) {
         (st.battery, st.timer_end)
     };
 
-    // Batería, temporizador y autostart (compartido con la pestaña ♪/</>)
-    ui.detail.append(&status_row(ui, bat, timer));
+    // Estado: batería, temporizador y autostart
+    let card = section("⚡ ESTADO");
+    card.append(&status_row(ui, bat, timer));
+    ui.detail.append(&card);
 
     // --- Wifi ---
+    let card = section("📶 WIFI");
     let wifi = button(
         ui,
         if q.wifi_on { "📶 on" } else { "📶 off" },
@@ -26,15 +29,17 @@ pub(super) fn build(ui: &Rc<Ui>) {
     let row = GtkBox::new(Orientation::Horizontal, 6);
     row.append(&wifi);
     row.append(&label(q.ssid.as_deref().unwrap_or("sin conexión")));
-    ui.detail.append(&row);
+    card.append(&row);
 
     if q.wifi_on {
         for n in q.networks.iter().take(6) {
-            ui.detail.append(&net_row(ui, n));
+            card.append(&net_row(ui, n));
         }
     }
+    ui.detail.append(&card);
 
     // --- Bluetooth ---
+    let card = section("◉ BLUETOOTH");
     let bt_on = q.bt_on;
     let bt = button(
         ui,
@@ -48,15 +53,17 @@ pub(super) fn build(ui: &Rc<Ui>) {
     let row = GtkBox::new(Orientation::Horizontal, 6);
     row.append(&bt);
     row.append(&label(&format!("{} emparejados", q.bt_devices.len())));
-    ui.detail.append(&row);
+    card.append(&row);
 
     if q.bt_on {
         for d in &q.bt_devices {
-            ui.detail.append(&bt_row(ui, d));
+            card.append(&bt_row(ui, d));
         }
     }
+    ui.detail.append(&card);
 
-    // --- Volumen ---
+    // --- Volumen y brillo (los dos sliders, juntos) ---
+    let card = section("🔊 SONIDO Y BRILLO");
     let (vol, muted) = q.volume.unwrap_or((0, false));
     let row = GtkBox::new(Orientation::Horizontal, 6);
     row.append(&label(&format!("🔊 {}%", vol)));
@@ -68,9 +75,8 @@ pub(super) fn build(ui: &Rc<Ui>) {
     row.append(&button(ui, if muted { "🔇" } else { "🔈" }, "wpctl toggle mute", |ui| {
         quick_action(ui, quick::toggle_mute, "mute");
     }));
-    ui.detail.append(&row);
+    card.append(&row);
 
-    // --- Brillo ---
     let row = GtkBox::new(Orientation::Horizontal, 6);
     if let Some(b) = q.brightness {
         row.append(&label(&format!("☀ {b}%")));
@@ -90,7 +96,8 @@ pub(super) fn build(ui: &Rc<Ui>) {
     } else {
         row.append(&label("☀ sin sensor"));
     }
-    ui.detail.append(&row);
+    card.append(&row);
+    ui.detail.append(&card);
 }
 
 /// Cached: ¿se puede escribir el brillo? (abre el fichero una sola vez).
