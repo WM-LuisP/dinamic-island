@@ -59,6 +59,8 @@ struct State {
     timer_end: Option<Instant>,
     tab: Tab,
     quick: QuickState,
+    /// Detalle abierto en ⚡ (redes, dispositivos o sliders).
+    quick_detail: Option<quick::Detail>,
     dev: dev::DevState,
 }
 

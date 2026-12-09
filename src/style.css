@@ -41,6 +41,58 @@ window {
   color: #8b93a7;
 }
 
+/* --- Tiles estilo iOS (rejilla ⚡) --- */
+.pill .tile {
+  background-color: #15161c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+}
+
+.pill .tile .tile-main {
+  background: transparent;
+  border-radius: 16px;
+  min-height: 64px;
+  padding: 8px 4px;
+  transition: background-color 150ms ease;
+}
+
+.pill .tile .tile-main:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.pill .tile .tile-main.on {
+  background-color: #2a5cff;
+}
+
+.pill .tile .tile-main:focus {
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+.pill .tile .tile-main.on:focus {
+  background-color: #2a5cff;
+}
+
+.pill .tile-icon {
+  font-size: 18px;
+}
+
+.pill .tile-state {
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.pill .tile-chev {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  background: transparent;
+  border-radius: 13px;
+}
+
+.pill .tile-chev:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
 /* --- Botones: pastilla con hover/focus --- */
 .pill button {
   color: #fff;
