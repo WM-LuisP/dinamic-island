@@ -14,6 +14,7 @@ pub mod netmon;
 pub mod notify;
 pub mod pomodoro;
 pub mod power;
+pub mod presence;
 pub mod recorder;
 pub mod reminders;
 pub mod servers;

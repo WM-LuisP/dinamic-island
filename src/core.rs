@@ -1,9 +1,9 @@
 //! Estado y servicios compartidos por las islas de todas las pantallas, y los avisos que muestran.
 use crate::config::Config;
-use crate::services::{downloads, fx, netmon, recorder, reminders, sysmon};
+use crate::services::{downloads, fx, netmon, presence, recorder, reminders, sysmon};
 use crate::services::{audio, audio::AudioWatch, clip::Clip, media::Media, media::Track, media::Volume, modes::Drives, modes::Modes,
                       net::Bluetooth, net::Radios, net::Wifi, notify, notify::Notif, notify::Notifications, pomodoro::Phase,
-                      pomodoro::Pomodoro, power, power::Battery, servers::Servers, weather::Hour, weather::Weather};
+                      pomodoro::Pomodoro, power, power::Battery, presence::Presence, servers::Servers, weather::Hour, weather::Weather};
 use crate::services::deploys::{Deploy, Deploys};
 use crate::services::ghaccounts::GhAccounts;
 use crate::services::gitwatch::{GitWatch, Status};
@@ -99,6 +99,7 @@ pub struct Core {
     pub gh_accounts: GhAccounts,
     pub gh_services: RefCell<HashMap<String, Rc<RefCell<GitHub>>>>,
     pub deploys: Deploys,
+    pub presence: Presence,
 }
 
 thread_local!(static CORE: OnceCell<&'static Core> = const { OnceCell::new() });
@@ -129,6 +130,7 @@ impl Core {
             gh_accounts: GhAccounts::default(),
             gh_services: RefCell::default(),
             deploys: Deploys::default(),
+            presence: Presence::default(),
         }));
         CORE.with(|k| k.set(c).ok().expect("el núcleo arranca una sola vez"));
         c.sync_features();
@@ -164,6 +166,7 @@ impl Core {
         });
         c.reminders.load();
         c.fx.start();
+        c.presence.start();
         power::watch_lock();
         c.tick();
         every(1000, || core().tick());
@@ -747,5 +750,24 @@ impl Core {
     /// Captura: `full` = la pantalla de esa isla; si no, se elige un área.
     pub fn screenshot(&'static self, monitor: Option<&gdk::Monitor>) {
         crate::pages::capture::screenshot(monitor);
+    }
+
+    // ── Presencia ──
+    /// Tick periódico del servicio de presencia (llamado cada segundo desde tick()).
+    pub fn presence_tick(&'static self) {
+        self.presence.tick();
+    }
+
+    /// Se detectó un rostro o hubo actividad del usuario.
+    pub fn presence_face_detected(&'static self) {
+        self.presence.state.set(crate::services::presence::PresenceState::Present);
+        self.presence.warning_started.set(None);
+        self.refresh();
+    }
+
+    /// Se completó el bloqueo de pantalla.
+    pub fn presence_locked(&'static self) {
+        self.presence.state.set(crate::services::presence::PresenceState::Away);
+        self.refresh();
     }
 }

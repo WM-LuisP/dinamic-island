@@ -8,6 +8,7 @@ gtk = { version = "0.18.2", features = ["v3_24"] }
 gtk-layer-shell = { version = "0.8.2", features = ["v0_6"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+opencv = { version = "0.102", features = ["highgui", "imgproc", "objdetect", "videoio"] }
 
 [profile.release]
 opt-level = "z"
