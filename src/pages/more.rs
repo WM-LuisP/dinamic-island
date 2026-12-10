@@ -15,7 +15,7 @@ const FEATURES: [(&str, &str, &str, bool); 17] = [
     ("github", "GitHub", "PR, revisiones, CI, commits por subir/bajar y cuentas de gh (consulta cada 5 min)", false),
     ("deploys", "Despliegues en vivo", "Despliegues de tus repos (Railway) en la pestaña GitHub: progreso en la píldora y aviso al terminar", false),
     ("ms", "Teams y correo", "Mensajes de Teams y Outlook a partir de sus notificaciones", true),
-    ("servers", "Servidores locales", "Servidores de desarrollo en este equipo: abrirlos, detenerlos, relanzarlos y aviso si se caen", false),
+    ("servers", "Servidores locales", "Servidores de desarrollo en este equipo: abrirlos, detenerlos, relanzarlos y aviso si se caen", true),
     ("sysmon", "Monitor del sistema", "CPU, RAM y temperatura; aviso si un proceso se come la CPU, falta memoria o se calienta", true),
     ("netmon", "Red y VPN", "Velocidad de bajada y subida, VPN activa y aviso si se cae Internet o la VPN", true),
     ("downloads", "Descargas", "Progreso de las descargas de Chrome en la píldora y aviso al terminar", true),

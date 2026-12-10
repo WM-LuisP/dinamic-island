@@ -5,6 +5,7 @@ mod home;
 mod lists;
 mod more;
 mod power;
+mod servers;
 mod time;
 mod tools;
 mod weather;
@@ -43,13 +44,14 @@ pub fn build(w: &'static Win) -> Vec<Page> {
         home::home(w), more::more(w), lists::wifi(w), lists::bt(w), lists::usb(w), lists::notifs(w), lists::clip(w), lists::tasks(w),
         time::timer(w), time::pomo(w), power::power(w), weather::weather(w),
         tools::system(w), tools::network(w), tools::downloads(w), tools::reminders(w), tools::fx(w), tools::record(w), tools::ms(w),
+        servers::servers(w),
     ];
     v.extend(PENDING.iter().map(|(name, title)| pending(w, name, title)));
     v
 }
 
 /// Páginas del original que aún no se han portado.
-const PENDING: [(PageName, &str); 4] = [("github", "GitHub"), ("servers", "Servidores"), ("projects", "Proyectos"), ("presence", "Presencia")];
+const PENDING: [(PageName, &str); 3] = [("github", "GitHub"), ("projects", "Proyectos"), ("presence", "Presencia")];
 
 fn pending(w: &'static Win, name: PageName, title: &str) -> Page {
     let root = page_box(w, title, None, "home");

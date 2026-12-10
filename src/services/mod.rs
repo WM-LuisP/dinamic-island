@@ -12,5 +12,6 @@ pub mod pomodoro;
 pub mod power;
 pub mod recorder;
 pub mod reminders;
+pub mod servers;
 pub mod sysmon;
 pub mod weather;

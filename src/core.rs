@@ -3,7 +3,7 @@ use crate::config::Config;
 use crate::services::{downloads, fx, netmon, recorder, reminders, sysmon};
 use crate::services::{audio, audio::AudioWatch, clip::Clip, media::Media, media::Track, media::Volume, modes::Drives, modes::Modes,
                       net::Bluetooth, net::Radios, net::Wifi, notify, notify::Notif, notify::Notifications, pomodoro::Phase,
-                      pomodoro::Pomodoro, power, power::Battery, weather::Hour, weather::Weather};
+                      pomodoro::Pomodoro, power, power::Battery, servers::Servers, weather::Hour, weather::Weather};
 use crate::util::*;
 use crate::window::Win;
 use gtk::gdk_pixbuf::{Pixbuf, PixbufLoader};
@@ -90,6 +90,7 @@ pub struct Core {
     pub reminders: reminders::Reminders,
     pub fx: fx::Fx,
     pub recorder: recorder::Recorder,
+    pub servers: Servers,
 }
 
 thread_local!(static CORE: OnceCell<&'static Core> = const { OnceCell::new() });
@@ -115,6 +116,7 @@ impl Core {
             radios: Radios::default(), modes: Modes::default(), drives: Drives::new(), weather: Weather::default(),
             pomo: RefCell::new(pomo), audio: AudioWatch::default(),
             sysmon: sysmon::SysMon::default(), netmon: netmon::NetMon::default(), downloads: downloads::Downloads::default(), reminders: reminders::Reminders::default(), fx: fx::Fx::default(), recorder: recorder::Recorder::default(),
+            servers: Servers::default(),
         }));
         CORE.with(|k| k.set(c).ok().expect("el núcleo arranca una sola vez"));
         c.sync_features();
@@ -141,6 +143,7 @@ impl Core {
         c.sysmon.start();
         c.netmon.start();
         c.downloads.start();
+        c.servers.start();
         c.reminders.load();
         c.fx.start();
         power::watch_lock();
@@ -479,6 +482,17 @@ impl Core {
             _ => ("dialog-warning-symbolic", "red", "La CPU está muy caliente".into(), format!("{value:.0}°")),
         };
         self.show_event(6.0, Event { icon: icon.into(), accent: Some(acc), text, right, right_accent: Some(acc), ..Default::default() });
+    }
+
+    pub fn ev_server(&self, kind: &str, name: &str, port: Option<u16>) {
+        let at = port.map_or_else(|| name.to_owned(), |p| format!("{name} · :{p}"));
+        match kind {
+            "up" => self.ev_pill(3.0, "network-server-symbolic", Some("green"), &format!("Listo · {at}")),
+            "stopped" => self.ev_pill(2.5, "process-stop-symbolic", None, &format!("Detenido · {at}")),
+            "restarting" => self.ev_pill(3.0, "view-refresh-symbolic", Some("orange"), &format!("Relanzando · {at}")),
+            "failed" => self.ev_pill(6.0, "dialog-error-symbolic", Some("red"), &format!("No se pudo relanzar · {at}")),
+            _ => self.ev_pill(6.0, "dialog-error-symbolic", Some("red"), &format!("Se cayó · {at}")),
+        }
     }
 
     pub fn ev_net(&self, kind: &str, name: &str) {
