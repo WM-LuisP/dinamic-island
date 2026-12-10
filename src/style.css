@@ -2,192 +2,239 @@ window {
   background: transparent;
 }
 
+/* --- Contenedor flotante estilo GNOME (popover/OSD) --- */
 .pill {
-  background-color: #000;
-  color: #fff;
-  border-radius: 999px;
-  padding: 6px 20px;
-  min-width: 120px;
-  /* GTK4 no soporta cubic-bezier ni `all`: propiedades explícitas con ease */
-  transition: background-color 250ms ease,
-              padding 250ms ease,
-              border-radius 250ms ease;
+  background-color: #1e1e1e;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 7px 16px;
+  margin: 4px;
+  min-width: 88px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: background-color 200ms ease,
+              padding 200ms ease,
+              margin 200ms ease,
+              border-radius 200ms ease,
+              box-shadow 200ms ease;
 }
 
 .pill.expanded {
-  border-radius: 28px;
-  padding: 14px 16px;
-  min-width: 360px;
-  background-image: linear-gradient(to bottom, #0b0c10, #000);
+  border-radius: 18px;
+  padding: 12px 14px 14px;
+  background-color: #1e1e1e;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
-/* Resumen en reposo */
+/* Resumen en reposo: una sola línea, centrada y corta */
 .pill .summary {
+  font-size: 13px;
   font-weight: bold;
+  letter-spacing: 0.1px;
+  color: #ffffff;
 }
 
-/* --- Secciones (tarjetas) --- */
+/* --- Punto de novedades y burbujas laterales --- */
+.pill .dot {
+  font-size: 9px;
+  color: #3584e4;
+}
+
+.bubble {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  margin: 4px 0;
+  color: #ffffff;
+  background: #1e1e1e;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+}
+
+.bubble:hover {
+  background: #2d2d2d;
+}
+
+/* --- Tarjetas (GNOME Adwaita) --- */
 .pill .card {
-  background-color: #15161c;
-  border: 1px solid rgba(255,255,255,0.08);
-  border-radius: 14px;
+  background-color: #2d2d2d;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 12px;
   padding: 8px 12px 10px;
 }
 
 .pill .sec-title {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: bold;
-  letter-spacing: 1px;
-  color: #8b93a7;
+  color: #c0c0c0;
 }
 
-/* --- Tiles estilo iOS (rejilla ⚡) --- */
-.pill .tile {
-  background-color: #15161c;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 16px;
-}
-
-.pill .tile .tile-main {
-  background: transparent;
-  border-radius: 16px;
-  min-height: 64px;
-  padding: 8px 4px;
+/* --- Inicio: tiles circulares (GNOME Quick Settings) --- */
+.pill .tile-circle {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.12);
   transition: background-color 150ms ease;
 }
 
-.pill .tile .tile-main:hover {
-  background-color: rgba(255, 255, 255, 0.06);
+.pill .tile-circle:hover {
+  background-color: rgba(255, 255, 255, 0.2);
 }
 
-.pill .tile .tile-main.on {
-  background-color: #2a5cff;
+.pill .tile-circle.on {
+  background-color: #3584e4;
 }
 
-.pill .tile .tile-main:focus {
-  background-color: rgba(255, 255, 255, 0.14);
+.pill button.tile-label {
+  background: transparent;
+  border: none;
+  padding: 0;
+  min-height: 0;
+  min-width: 0;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 11px;
 }
 
-.pill .tile .tile-main.on:focus {
-  background-color: #2a5cff;
-}
-
-.pill .tile-icon {
-  font-size: 18px;
+.pill button.tile-label:hover {
+  color: #ffffff;
+  background: transparent;
 }
 
 .pill .tile-state {
   font-size: 10px;
-  opacity: 0.75;
+  color: rgba(255, 255, 255, 0.5);
 }
 
-.pill .tile-chev {
-  min-width: 26px;
-  min-height: 26px;
-  padding: 0;
-  background: transparent;
-  border-radius: 13px;
+/* --- Accesos y tarjetas DEV (icono arriba, texto debajo) --- */
+.pill .access {
+  min-width: 64px;
+  min-height: 46px;
+  padding: 6px 2px;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
 }
 
-.pill .tile-chev:hover {
+.pill .access:hover {
   background-color: rgba(255, 255, 255, 0.12);
 }
 
-/* --- Botones: pastilla con hover/focus --- */
+/* --- Cabecera de subpágina --- */
+.pill .page-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+/* --- Botón «Más opciones» --- */
+.pill button.more {
+  min-height: 32px;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+/* --- Reloj de inicio --- */
+.pill .bigclock {
+  font-size: 30px;
+  font-weight: 700;
+}
+
+.pill .home-date {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+/* --- Botones Adwaita: planos, redondeados, azul solo al enfocar --- */
 .pill button {
-  color: #fff;
-  min-height: 22px;
-  min-width: 22px;
-  padding: 0 10px;
-  border-radius: 11px;
-  background-color: rgba(255,255,255,0.10);
+  color: #ffffff;
+  min-height: 24px;
+  min-width: 24px;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  background-color: rgba(255, 255, 255, 0.1);
   transition: background-color 150ms ease;
 }
 
 .pill button:hover {
-  background-color: rgba(255,255,255,0.19);
+  background-color: rgba(255, 255, 255, 0.16);
 }
 
 .pill button:focus {
-  background-color: rgba(42,92,255,0.44);
+  background-color: rgba(255, 255, 255, 0.16);
+  border-color: rgba(53, 132, 228, 0.9);
 }
 
 .pill button.danger {
-  background-color: #c0392b;
+  background-color: #e01b24;
+  border-color: rgba(255, 255, 255, 0.12);
 }
 
 /* --- Sliders (volumen/brillo) --- */
 .pill .scale trough {
-  background-color: rgba(255,255,255,0.12);
-  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
   min-height: 6px;
 }
 
 .pill .scale highlight {
-  background-color: #4f8cff;
-  border-radius: 6px;
+  background-color: #3584e4;
+  border-radius: 999px;
 }
 
 .pill .scale slider {
-  background-color: #fff;
+  background-color: #ffffff;
   border: none;
   border-radius: 999px;
-  min-width: 12px;
-  min-height: 12px;
+  min-width: 14px;
+  min-height: 14px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
 }
 
 /* --- Barra de progreso (música) --- */
 .pill progressbar trough {
-  background-color: rgba(255,255,255,0.12);
-  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
   min-height: 6px;
 }
 
 .pill progressbar progress {
-  background-color: #4f8cff;
-  border-radius: 6px;
+  background-color: #3584e4;
+  border-radius: 999px;
+}
+
+/* --- Interruptores --- */
+.pill switch:checked {
+  background-color: #3584e4;
+}
+
+.pill switch:checked slider {
+  background-color: #ffffff;
+  border-radius: 999px;
 }
 
 /* --- Entries (commit, clonado, rama) --- */
 .pill entry {
-  background-color: #0e0f14;
-  border: 1px solid rgba(255,255,255,0.10);
-  border-radius: 10px;
+  background-color: #1e1e1e;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
   padding: 4px 8px;
   min-height: 22px;
 }
 
 .pill entry:focus {
-  border-color: #2a5cff;
+  border-color: #3584e4;
 }
 
-/* --- Barra de pestañas (segmented control) --- */
-.pill .tab {
-  background-color: rgba(255,255,255,0.07);
-  border-radius: 14px;
-  padding: 2px;
-}
-
-.pill .tab button {
-  padding: 3px 14px;
-  border-radius: 12px;
-  background: transparent;
-}
-
-.pill .tab button:hover {
-  background-color: rgba(255,255,255,0.09);
-}
-
-.pill .tab button.active {
-  background-color: #2a5cff;
-}
-
+/* --- Colores auxiliares --- */
 .pill .dim {
-  opacity: 0.55;
+  color: rgba(255, 255, 255, 0.55);
+  opacity: 1;
 }
 
 .pill .warn {
-  color: #ff6b6b;
+  color: #ff7b72;
 }
 
 /* Diff y log en monoespaciado con ajuste de línea */

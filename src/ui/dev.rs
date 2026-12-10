@@ -77,7 +77,7 @@ pub fn open(ui: &Rc<Ui>, path: &str) {
         st.dev.confirm_discard = false;
         st.dev.diff = None;
         st.dev.branches.clear();
-        st.tab = Tab::Dev;
+        st.page = Page::Dev;
     }
     refresh_branches(ui, path);
     sync_visibility(ui);
@@ -108,7 +108,7 @@ pub(super) fn build(ui: &Rc<Ui>) {
 
 /// Lista de repos para abrir el panel + clonado.
 fn list_repos(ui: &Rc<Ui>, st: &State) {
-    let card = section("📁 REPOS");
+    let card = section("REPOS");
     if st.repos.is_empty() {
         card.append(&label("sin repos configurados"));
     }
@@ -133,7 +133,7 @@ fn list_repos(ui: &Rc<Ui>, st: &State) {
     }
     ui.detail.append(&card);
 
-    let card = section("⬇ CLONAR");
+    let card = section("CLONAR");
     let url = st.dev.compose.clone();
     let e = entry(ui, &url, "URL del repo", |t| {
         // el texto vive en State; se lee al pulsar (evita perder el foco)
@@ -170,7 +170,7 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
     let gh = st.gh.get(path);
 
     // Cabecera + estado
-    let card = section("📋 ESTADO");
+    let card = section("ESTADO");
     let head = GtkBox::new(Orientation::Horizontal, 6);
     head.append(&label(&format!("</> {}", r.name)));
     head.append(&button(ui, "←", "Volver a la lista", |ui| {
@@ -197,7 +197,7 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
     ui.detail.append(&card);
 
     // Commit: entry protegido (texto en State) + acciones
-    let card = section("✔ ACCIONES");
+    let card = section("ACCIONES");
     let compose = st.dev.compose.clone();
     let e = entry(ui, &compose, "mensaje de commit", |_| {});
     {
@@ -257,7 +257,7 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
     ui.detail.append(&card);
 
     // Ramas: cambiar (2º clic sobre la actual no hace nada) + crear
-    let card = section("🌿 RAMAS");
+    let card = section("RAMAS");
     if st.dev.branches.is_empty() {
         card.append(&label("cargando ramas…"));
     }
@@ -307,7 +307,7 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
         let mine: Vec<&repos::Pr> = g.prs.iter().filter(|p| p.head == r.branch).collect();
         let others: Vec<&repos::Pr> = g.prs.iter().filter(|p| p.head != r.branch).collect();
         if !mine.is_empty() || !others.is_empty() {
-            let card = section("🐙 PRS Y CI");
+            let card = section("PRS Y CI");
             if let Some(p) = mine.first() {
                 let url = format!("https://github.com/{}/pull/{}", slug_of(r), p.n);
                 card.append(&label(&format!("PR de esta rama: #{} {}", p.n, p.title)));
@@ -334,7 +334,7 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
     }
 
     // Log: últimos 20 commits, diff al pulsar (2º clic lo cierra)
-    let card = section("📜 HISTORIAL");
+    let card = section("HISTORIAL");
     match gitops::log(path, 20) {
         Ok(log) => {
             let shown = st.dev.diff.as_ref().map(|(h, _)| h.clone());
@@ -381,10 +381,44 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
         card.append(&l);
     }
     ui.detail.append(&card);
+}
+
+/// Subpágina GitHub: CI y PRs por repo, avisos y cuentas gh.
+pub(super) fn github(ui: &Rc<Ui>) {
+    let st = ui.state.borrow();
+
+    let card = section("REPOS Y CI");
+    if st.repos.is_empty() {
+        card.append(&label("sin repos configurados"));
+    }
+    for r in &st.repos {
+        let state = match st.gh.get(&r.path) {
+            Some(g) => {
+                let ci = match g.ci {
+                    repos::Ci::Ok => "CI ✓",
+                    repos::Ci::Failed => "CI ✗",
+                    repos::Ci::Running => "CI …",
+                    repos::Ci::None => "CI –",
+                };
+                format!("{ci} · {} PR", g.prs.len())
+            }
+            None => "sin datos gh".to_string(),
+        };
+        let row = GtkBox::new(Orientation::Horizontal, 6);
+        let text = label(&format!("{} · {state}", r.name));
+        text.set_hexpand(true);
+        row.append(&text);
+        let path = r.path.clone();
+        row.append(&button(ui, "›", "Abrir panel del repo", move |ui| {
+            open(ui, &path);
+        }));
+        card.append(&row);
+    }
+    ui.detail.append(&card);
 
     // Notificaciones gh (marcar leído)
     if !st.dev.notifs.is_empty() {
-        let card = section("🔔 AVISOS GH");
+        let card = section("AVISOS GH");
         for n in st.dev.notifs.iter().take(5) {
             let row = GtkBox::new(Orientation::Horizontal, 6);
             row.append(&label(&format!("• {} ({})", truncate(&n.title, 28), n.kind)));
@@ -403,7 +437,7 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
     }
 
     // Cuentas gh: cambio con gate de contraseña (polkit / sistema KDE)
-    let card = section("👤 CUENTA GH");
+    let card = section("CUENTA GH");
     if st.dev.accounts.is_empty() {
         card.append(&label("(sin cuentas gh)"));
     }
@@ -440,9 +474,12 @@ fn panel(ui: &Rc<Ui>, st: &State, path: &str) {
         card.append(&row);
     }
     ui.detail.append(&card);
+}
 
-    // Puertos y recetas al final (decisión del plan)
-    let card = section("🔌 PUERTOS Y RECETAS");
+/// Subpágina Puertos: procesos escuchando y recetas recordadas.
+pub(super) fn ports(ui: &Rc<Ui>) {
+    let st = ui.state.borrow();
+    let card = section("PUERTOS Y RECETAS");
     if st.ports.is_empty() {
         card.append(&label("sin puertos abiertos"));
     }

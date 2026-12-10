@@ -22,6 +22,16 @@ pub struct Config {
     /// Índice del monitor (Wayland layer-shell); 0 = principal.
     #[serde(default)]
     pub monitor: u8,
+    /// Ciudad para el clima (None = según la zona horaria del sistema).
+    #[serde(default)]
+    pub city: Option<String>,
+    /// Reloj en formato 24 h (false = 12 h con AM/PM).
+    #[serde(default = "default_hour24")]
+    pub hour24: bool,
+}
+
+fn default_hour24() -> bool {
+    true
 }
 
 fn default_ignorar() -> Vec<String> {
@@ -42,6 +52,8 @@ impl Default for Config {
             ignorar: default_ignorar(),
             autostart: false,
             monitor: 0,
+            city: None,
+            hour24: true,
         }
     }
 }
@@ -65,6 +77,8 @@ pub fn load_config() -> Result<Config, String> {
             ignorar: default_ignorar(),
             autostart: false,
             monitor: 0,
+            city: None,
+            hour24: true,
         };
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -129,6 +143,8 @@ mod tests {
             ignorar: vec![],
             autostart: true,
             monitor: 1,
+            city: Some("Bogotá".into()),
+            hour24: false,
         };
         let s = toml::to_string(&cfg).unwrap();
         let back: Config = toml::from_str(&s).unwrap();
@@ -137,6 +153,8 @@ mod tests {
         assert_eq!(back.modules_active.len(), 2);
         assert!(back.autostart);
         assert_eq!(back.monitor, 1);
+        assert_eq!(back.city.as_deref(), Some("Bogotá"));
+        assert!(!back.hour24);
     }
 
     #[test]
@@ -147,6 +165,8 @@ mod tests {
         assert!(cfg.repos.is_empty());
         assert!(!cfg.autostart);
         assert_eq!(cfg.monitor, 0);
+        assert_eq!(cfg.city, None);
+        assert!(cfg.hour24);
     }
 
     #[test]

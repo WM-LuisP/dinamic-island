@@ -1,10 +1,17 @@
 # Isla Dinámica
 
-Píldora flotante arriba-centro de la pantalla (estilo Dynamic Island) con 3 pestañas:
+Píldora flotante arriba-centro de la pantalla (estilo Dynamic Island). En reposo muestra la hora y lo que esté en curso (micrófono/cámara, descarga, temporizador, música, CI), un punto azul si hay PRs o commits pendientes y burbujas laterales (`+N` tareas, Bluetooth). Al pasar el ratón se abre Inicio:
 
-- **⚡ Ajustes rápidos**: wifi (nmcli: lista de redes + conectar), Bluetooth (bluetoothctl: potencia + dispositivos emparejados), volumen (wpctl) y brillo (sysfs), más batería, temporizador y autostart.
-- **♪ Música**: MPRIS (navegadores incluidos) con controles, barra de progreso y lista de reproductores.
-- **</> Desarrollo** (estilo GitHub Desktop): estado del repo, commit, push/pull/fetch, descartar cambios (2 clics), ramas (cambiar/crear), últimos 20 commits con diff al pulsar, PR de tu rama + PRs abiertos + CI, notificaciones gh (marcar leído), cuentas gh (el cambio pide tu contraseña del sistema vía polkit) y clonar repos. Al final, puertos y recetas.
+- **Ajustes rápidos**: Wi-Fi (nmcli), Bluetooth (bluetoothctl), volumen (wpctl) y brillo (sysfs).
+- **Música**: MPRIS con controles, progreso y lista de reproductores.
+- **Clima** (Open-Meteo) y **Tokens** (consumo de Claude Code).
+- **Dev / GitHub / Puertos**: repos (commit, push/pull, ramas, diff), PRs, CI, notificaciones y cuentas gh, puertos y recetas.
+- **Sistema**: CPU, RAM, micrófono/cámara en uso y dólar (TRM).
+- **Más opciones**: descargas, portapapeles, acciones, funciones, batería, temporizador, Pomodoro y autostart.
+
+El historial del portapapeles (máx. 20, solo texto) vive en memoria; descarta lo que parece un secreto, pero la heurística no detecta contraseñas sueltas. Se apaga en Más → Funciones.
+
+Acciones: captura con `grim`+`slurp`, `spectacle`, `maim` o `scrot`; grabación con `wf-recorder` (Wayland wlroots, no KDE) o `ffmpeg` (X11).
 
 ## Compilar y ejecutar
 
@@ -27,10 +34,12 @@ El sysfs de brillo no es escribible por usuario. La primera vez que mueves el sl
 repos = []            # rutas manuales de repos
 repo_roots = []       # carpetas a escanear
 scan_depth = 1        # profundidad del escaneo
-modules_active = ["ports"]
+modules_active = ["ports"]  # lo escribe Más → Funciones
 ignorar = ["code", "claude", "opencode-cli"]  # procesos cuyo puerto no se muestra
 autostart = false     # true: escribe ~/.config/autostart/isla-dinamica.desktop
 monitor = 0           # índice de monitor (Wayland layer-shell)
+# city = "Bogotá"     # clima; sin valor: según la zona horaria
+hour24 = true         # false: reloj de 12 h
 ```
 
 ## Backends de ventana
@@ -46,6 +55,6 @@ Al actuar sobre un proceso (pausar/detener/matar/reiniciar) se guarda su receta 
 ## Tests
 
 ```sh
-cargo test                  # unit (41)
+cargo test                  # unit
 cargo test live_ -- --ignored --nocapture   # en vivo: MPRIS, sistema, notificaciones
 ```

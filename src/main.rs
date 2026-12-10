@@ -22,7 +22,7 @@ fn build_ui(app: &Application) {
         .application(app)
         .title("Isla Dinámica")
         .default_width(360)
-        .default_height(56)
+        .default_height(48)
         .decorated(false)
         .resizable(false)
         .build();

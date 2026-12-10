@@ -1,268 +1,223 @@
-// Pestaña ⚡: rejilla 2×2 de tiles estilo iOS — clic en el tile enciende/apaga,
-// el chevron › abre el detalle (redes, dispositivos, sliders) debajo.
+// Ajustes rápidos: tiles circulares de la página de inicio y subpáginas de
+// Wi-Fi, Bluetooth y sonido/brillo (estilo GNOME Quick Settings).
 use super::*;
 use crate::providers::quick::{self, BtDevice, Net};
 use gtk4::prelude::*;
-use gtk4::Grid;
+use gtk4::Image;
 
-/// Detalle abierto bajo la rejilla de tiles (vive en State para sobrevivir
-/// al refresco de 3 s).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Detail {
-    Wifi,
-    Bt,
-    Sound,
-}
-
-pub(super) fn build(ui: &Rc<Ui>) {
+/// Rejilla de 4 tiles circulares: Wi-Fi, Bluetooth, volumen y brillo.
+pub(super) fn tiles(ui: &Rc<Ui>) -> GtkBox {
     let q = ui.state.borrow().quick.clone();
-    let detail = ui.state.borrow().quick_detail;
-    let (bat, timer) = {
-        let st = ui.state.borrow();
-        (st.battery, st.timer_end)
-    };
 
-    // Rejilla 2×2 de tiles
-    let grid = Grid::new();
-    grid.set_row_homogeneous(true);
-    grid.set_column_homogeneous(true);
-    grid.set_row_spacing(8);
-    grid.set_column_spacing(8);
+    let row = GtkBox::new(Orientation::Horizontal, 4);
+    row.set_homogeneous(true);
 
     let wifi_on = q.wifi_on;
-    grid.attach(
-        &tile(
-            ui,
-            "📶",
-            if wifi_on { "on" } else { "off" },
-            wifi_on,
-            move |ui| {
-                let on = !wifi_on;
-                quick_action(ui, move || quick::wifi_set(on), "wifi");
-            },
-            Detail::Wifi,
-        ),
-        0,
-        0,
-        1,
-        1,
-    );
+    row.append(&tile(
+        ui,
+        "network-wireless-symbolic",
+        "Wi-Fi",
+        if wifi_on { "on" } else { "off" },
+        wifi_on,
+        move |ui| {
+            let on = !wifi_on;
+            quick_action(ui, move || quick::wifi_set(on), "wifi");
+        },
+        Page::Wifi,
+    ));
 
     let bt_on = q.bt_on;
-    grid.attach(
-        &tile(
-            ui,
-            "◉",
-            if bt_on { "on" } else { "off" },
-            bt_on,
-            move |ui| {
-                let on = !bt_on;
-                quick_action(ui, move || quick::bt_power(on), "bluetooth");
-            },
-            Detail::Bt,
-        ),
-        1,
-        0,
-        1,
-        1,
-    );
+    row.append(&tile(
+        ui,
+        "network-bluetooth-symbolic",
+        "Bluetooth",
+        if bt_on { "on" } else { "off" },
+        bt_on,
+        move |ui| {
+            let on = !bt_on;
+            quick_action(ui, move || quick::bt_power(on), "bluetooth");
+        },
+        Page::Bt,
+    ));
 
     let (vol, muted) = q.volume.unwrap_or((0, false));
-    let vol_state = if muted {
-        "mute".to_string()
-    } else {
-        format!("{vol}%")
-    };
-    grid.attach(
-        &tile(
-            ui,
-            "🔊",
-            &vol_state,
-            !muted,
-            move |ui| quick_action(ui, quick::toggle_mute, "mute"),
-            Detail::Sound,
-        ),
-        0,
-        1,
-        1,
-        1,
-    );
+    let vol_on = !muted && vol > 0;
+    row.append(&tile(
+        ui,
+        vol_icon(vol, muted),
+        "Volumen",
+        &if muted { "mute".to_string() } else { format!("{vol}%") },
+        vol_on,
+        move |ui| quick_action(ui, quick::toggle_mute, "mute"),
+        Page::Sound,
+    ));
 
-    // Brillo sin on/off: el tile abre el detalle (slider / activación 🔑)
+    // Brillo sin on/off: el círculo abre la página de sonido y brillo.
     let bright_state = q
         .brightness
         .map(|b| format!("{b}%"))
         .unwrap_or_else(|| "sin sensor".into());
-    let bright_on = q.brightness.is_some() && brillo_escritable(ui);
-    grid.attach(
-        &tile(
-            ui,
-            "☀",
-            &bright_state,
-            bright_on,
-            move |ui| {
-                ui.state.borrow_mut().quick_detail = Some(Detail::Sound);
-                render(ui);
-            },
-            Detail::Sound,
-        ),
-        1,
-        1,
-        1,
-        1,
-    );
-    ui.detail.append(&grid);
-
-    // Detalle abierto (persiste en State entre refrescos de 3 s)
-    match detail {
-        Some(Detail::Wifi) => {
-            let card = detail_card(ui, "📶 REDES");
-            if q.wifi_on {
-                for n in q.networks.iter().take(6) {
-                    card.append(&net_row(ui, n));
-                }
-            } else {
-                card.append(&label("wifi apagado"));
-            }
-            ui.detail.append(&card);
-        }
-        Some(Detail::Bt) => {
-            let card = detail_card(ui, "◉ DISPOSITIVOS");
-            if q.bt_on {
-                for d in &q.bt_devices {
-                    card.append(&bt_row(ui, d));
-                }
-            } else {
-                card.append(&label("bluetooth apagado"));
-            }
-            ui.detail.append(&card);
-        }
-        Some(Detail::Sound) => {
-            let card = detail_card(ui, "🔊 SONIDO Y BRILLO");
-
-            let row = GtkBox::new(Orientation::Horizontal, 6);
-            row.append(&label(&format!("🔊 {}%", vol)));
-            let u = ui.clone();
-            let sl = slider(ui, vol, move |v| {
-                quick_action(&u, move || quick::set_volume(v), "volumen");
-            });
-            row.append(&sl);
-            row.append(&button(ui, if muted { "🔇" } else { "🔈" }, "wpctl toggle mute", |ui| {
-                quick_action(ui, quick::toggle_mute, "mute");
-            }));
-            card.append(&row);
-
-            let row = GtkBox::new(Orientation::Horizontal, 6);
-            if let Some(b) = q.brightness {
-                row.append(&label(&format!("☀ {b}%")));
-                if brillo_escritable(ui) {
-                    let u = ui.clone();
-                    let sl = slider(ui, b, move |v| {
-                        quick_action(&u, move || quick::set_brightness(v), "brillo");
-                    });
-                    row.append(&sl);
-                } else {
-                    row.append(&label("sin permiso de escritura"));
-                    row.append(&button(ui, "🔑", "Activar brillo (pide contraseña UNA vez)", |ui| {
-                        quick_action(ui, quick::install_udev_rule, "brillo activado");
-                        ui.bright_w.set(None); // re-comprobar tras la regla udev
-                    }));
-                }
-            } else {
-                row.append(&label("☀ sin sensor"));
-            }
-            card.append(&row);
-            ui.detail.append(&card);
-        }
-        None => {}
-    }
-
-    // Batería, temporizador y autostart
-    let card = section("⚡ ESTADO");
-    card.append(&status_row(ui, bat, timer));
-    ui.detail.append(&card);
+    row.append(&tile(
+        ui,
+        "display-brightness-symbolic",
+        "Brillo",
+        &bright_state,
+        q.brightness.is_some() && brillo_escritable(ui),
+        |ui| set_page(ui, Page::Sound),
+        Page::Sound,
+    ));
+    row
 }
 
-/// Tile estilo iOS: botón grande (icono + estado, azul si está encendido)
-/// + chevron › que abre/cierra el detalle.
+/// Tile: círculo que enciende/apaga + nombre que abre su página + estado.
 fn tile(
     ui: &Rc<Ui>,
     icon: &str,
+    name: &str,
     state: &str,
     on: bool,
     toggle: impl Fn(&Rc<Ui>) + 'static,
-    detail: Detail,
+    page: Page,
 ) -> GtkBox {
-    let cell = GtkBox::new(Orientation::Horizontal, 2);
-    cell.add_css_class("tile");
-    cell.set_hexpand(true);
+    let cell = GtkBox::new(Orientation::Vertical, 3);
+    cell.set_halign(Align::Center);
 
-    let main = Button::new();
-    main.add_css_class("tile-main");
+    let circle = Button::new();
+    circle.add_css_class("tile-circle");
     if on {
-        main.add_css_class("on");
+        circle.add_css_class("on");
     }
-    main.set_hexpand(true);
-    let inner = GtkBox::new(Orientation::Vertical, 2);
-    inner.set_halign(Align::Center);
-    inner.set_valign(Align::Center);
-    let ic = Label::new(Some(icon));
-    ic.add_css_class("tile-icon");
-    let st = Label::new(Some(state));
-    st.add_css_class("tile-state");
-    inner.append(&ic);
-    inner.append(&st);
-    main.set_child(Some(&inner));
+    let ic = Image::from_icon_name(icon);
+    ic.set_pixel_size(20);
+    circle.set_child(Some(&ic));
+    circle.set_tooltip_text(Some(name));
     {
         let u = ui.clone();
-        main.connect_clicked(move |_| toggle(&u));
+        circle.connect_clicked(move |_| toggle(&u));
     }
 
-    let chev = Button::with_label("›");
-    chev.add_css_class("tile-chev");
-    chev.set_tooltip_text(Some("Ver detalles"));
+    let link = Button::with_label(&format!("{name} ›"));
+    link.add_css_class("tile-label");
+    link.set_tooltip_text(Some("Abrir detalle"));
     {
         let u = ui.clone();
-        chev.connect_clicked(move |_| {
-            {
-                let mut st = u.state.borrow_mut();
-                st.quick_detail = if st.quick_detail == Some(detail) {
-                    None
-                } else {
-                    Some(detail)
-                };
-            }
-            render(&u);
-        });
+        link.connect_clicked(move |_| set_page(&u, page));
     }
 
-    cell.append(&main);
-    cell.append(&chev);
+    let sub = label(state);
+    sub.add_css_class("tile-state");
+    sub.set_xalign(0.5);
+
+    cell.append(&circle);
+    cell.append(&link);
+    cell.append(&sub);
     cell
 }
 
-/// Tarjeta de detalle con ✕ que vuelve a la rejilla.
-fn detail_card(ui: &Rc<Ui>, title: &str) -> GtkBox {
-    let card = GtkBox::new(Orientation::Vertical, 6);
-    card.add_css_class("card");
-    let head = GtkBox::new(Orientation::Horizontal, 6);
-    let t = label(title);
-    t.add_css_class("sec-title");
-    t.set_hexpand(true);
-    head.append(&t);
-    let x = Button::with_label("✕");
-    x.add_css_class("tile-chev");
-    x.set_tooltip_text(Some("Cerrar detalle"));
+fn vol_icon(vol: u8, muted: bool) -> &'static str {
+    if muted || vol == 0 {
+        "audio-volume-muted-symbolic"
+    } else if vol < 34 {
+        "audio-volume-low-symbolic"
+    } else if vol < 67 {
+        "audio-volume-medium-symbolic"
+    } else {
+        "audio-volume-high-symbolic"
+    }
+}
+
+/// Fila de volumen: botón de silencio + slider + porcentaje.
+pub(super) fn volume(ui: &Rc<Ui>) -> GtkBox {
+    let (vol, muted) = ui.state.borrow().quick.volume.unwrap_or((0, false));
+    let row = GtkBox::new(Orientation::Horizontal, 8);
+
+    let mute = Button::new();
+    mute.add_css_class("flat");
+    let ic = Image::from_icon_name(vol_icon(vol, muted));
+    mute.set_child(Some(&ic));
+    mute.set_tooltip_text(Some("Silenciar"));
     {
         let u = ui.clone();
-        x.connect_clicked(move |_| {
-            u.state.borrow_mut().quick_detail = None;
-            render(&u);
-        });
+        mute.connect_clicked(move |_| quick_action(&u, quick::toggle_mute, "mute"));
     }
-    head.append(&x);
-    card.append(&head);
-    card
+
+    let u = ui.clone();
+    let sl = slider(ui, vol, 150, move |v| {
+        quick_action(&u, move || quick::set_volume(v), "volumen");
+    });
+
+    let pct = label(&format!("{vol}%"));
+    pct.add_css_class("dim");
+    pct.set_width_chars(4);
+    pct.set_xalign(1.0);
+
+    row.append(&mute);
+    row.append(&sl);
+    row.append(&pct);
+    row
+}
+
+/// Subpágina Wi-Fi: redes visibles y conexión.
+pub(super) fn wifi_page(ui: &Rc<Ui>) {
+    let q = ui.state.borrow().quick.clone();
+    let card = section("REDES");
+    if q.wifi_on {
+        for n in q.networks.iter().take(6) {
+            card.append(&net_row(ui, n));
+        }
+        if q.networks.is_empty() {
+            card.append(&label("sin redes visibles"));
+        }
+    } else {
+        card.append(&label("wifi apagado"));
+    }
+    ui.detail.append(&card);
+}
+
+/// Subpágina Bluetooth: dispositivos y conexión.
+pub(super) fn bt_page(ui: &Rc<Ui>) {
+    let q = ui.state.borrow().quick.clone();
+    let card = section("DISPOSITIVOS");
+    if q.bt_on {
+        for d in &q.bt_devices {
+            card.append(&bt_row(ui, d));
+        }
+        if q.bt_devices.is_empty() {
+            card.append(&label("sin dispositivos"));
+        }
+    } else {
+        card.append(&label("bluetooth apagado"));
+    }
+    ui.detail.append(&card);
+}
+
+/// Subpágina Sonido y brillo: los dos sliders.
+pub(super) fn sound_page(ui: &Rc<Ui>) {
+    let q = ui.state.borrow().quick.clone();
+    let card = section("SONIDO Y BRILLO");
+    card.append(&volume(ui));
+
+    let row = GtkBox::new(Orientation::Horizontal, 6);
+    if let Some(b) = q.brightness {
+        row.append(&label(&format!("☀ {b}%")));
+        if brillo_escritable(ui) {
+            let u = ui.clone();
+            let sl = slider(ui, b, 100, move |v| {
+                quick_action(&u, move || quick::set_brightness(v), "brillo");
+            });
+            row.append(&sl);
+        } else {
+            row.append(&label("sin permiso de escritura"));
+            row.append(&button(ui, "🔑", "Activar brillo (pide contraseña UNA vez)", |ui| {
+                quick_action(ui, quick::install_udev_rule, "brillo activado");
+                ui.bright_w.set(None); // re-comprobar tras la regla udev
+            }));
+        }
+    } else {
+        row.append(&label("☀ sin sensor"));
+    }
+    card.append(&row);
+    ui.detail.append(&card);
 }
 
 /// Cached: ¿se puede escribir el brillo? (abre el fichero una sola vez).
