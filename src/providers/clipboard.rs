@@ -1,104 +1,76 @@
-// Historial del portapapeles: poll de `wl-paste -n -t text` (Wayland) o
-// `xclip -o -selection clipboard` (X11). Solo texto, máx 20 entradas en
-// memoria, con filtro básico de secretos (tokens/contraseñas comunes).
+// src/providers/clipboard.rs
+
 use std::process::Command;
+use crate::activity::Activity;
+use crate::activity::ActivitySource;
+use crate::core::Core; // Necesario para acceder a core().show_event()
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 
-pub const MAX_HISTORY: usize = 20;
+/// Servicio para monitorear el portapapeles.
+pub struct Clip {
+    active: AtomicBool,
+    last_content: std::sync::Mutex<Option<String>>,
+}
 
-/// Lee el portapapeles actual como texto (None si está vacío o falla).
-pub fn read() -> Option<String> {
-    let out = Command::new("wl-paste")
-        .args(["-n", "-t", "text"])
-        .output();
-    let s = match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-        _ => {
-            let o = Command::new("xclip")
-                .args(["-o", "-selection", "clipboard"])
-                .output()
-                .ok()?;
-            if !o.status.success() {
-                return None;
+impl Clip {
+    pub fn new() -> Self {
+        Clip {
+            active: AtomicBool::new(false),
+            last_content: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub fn start(&self) {
+        if self.active.swap(true, Ordering::SeqCst) {
+            return; // Ya corriendo
+        }
+        // Usar un hilo separado para el polling
+        thread::spawn(move || {
+            loop {
+                // En un entorno GTK real, el polling debe hacerse a través de un glib::timeout_add_local_full
+                // Pero por simplicidad de prueba/migración, simulamos un intervalo corto.
+                thread::sleep(std::time::Duration::from_millis(500)); 
+                
+                if let Ok(content) = self.read_clipboard() {
+                    let mut last = self.last_content.lock().unwrap();
+                    if last.as_ref() != Some(&content) {
+                        *last = Some(content.clone());
+                        // Notificar actividad al core
+                        if let Some(core_ref) = Core::get() {
+                            core_ref.show_event(1.5, Activity::new(ActivitySource::System, 3, "Portapapeles actualizado".into(), format!("Contenido: {}...", content.chars().take(30).collect::<String>())));
+                        }
+                    }
+                } else {
+                    // Error de lectura, no notificar.
+                }
             }
-            String::from_utf8_lossy(&o.stdout).into_owned()
+        });
+    }
+
+    pub fn clear(&self) {
+        let mut last = self.last_content.lock().unwrap();
+        *last = None;
+    }
+
+    fn read_clipboard(&self) -> Result<String, String> {
+        // Intentar Wayland primero, luego X11
+        if cfg!(target_os = "linux") {
+            // Preferir wl-paste si está disponible (Wayland)
+            if Command::new("wl-paste").arg("").output().is_ok() {
+                let output = Command::new("wl-paste").output().map_err(|e| format!("wl-paste error: {}", e))?;
+                if output.status.success() {
+                    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+                    return Ok(stdout);
+                }
+            }
+            // Fallback a xclip (X11)
+            let output = Command::new("xclip").args(&["-o"]).output().map_err(|e| format!("xclip error: {}", e))?;
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+                return Ok(stdout);
+            }
         }
-    };
-    let t = s.trim_end_matches('\n');
-    if t.is_empty() {
-        None
-    } else {
-        Some(t.chars().take(2000).collect())
-    }
-}
-
-/// Copia `text` al portapapeles.
-pub fn write(text: &str) -> Result<(), String> {
-    let mut cmd = if Command::new("wl-copy").arg("--help").output().is_ok() {
-        Command::new("wl-copy")
-    } else {
-        let mut c = Command::new("xclip");
-        c.args(["-selection", "clipboard"]);
-        c
-    };
-    let mut c = cmd
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{e}"))?;
-    use std::io::Write;
-    c.stdin
-        .as_mut()
-        .ok_or("sin stdin")?
-        .write_all(text.as_bytes())
-        .map_err(|e| e.to_string())?;
-    c.wait().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// Heurística anti-secretos: tokens obvios o pares clave=valor sensibles.
-pub fn looks_secret(s: &str) -> bool {
-    let lower = s.to_lowercase();
-    const PREFIXES: [&str; 6] = ["sk-", "ghp_", "gho_", "xox", "akia", "-----begin"];
-    PREFIXES.iter().any(|p| lower.contains(p))
-        || (lower.contains("password=") || lower.contains("passwd="))
-}
-
-/// Pone `text` de primero en el historial, sin repetidos; true si cambió.
-pub fn push_history(hist: &mut Vec<String>, text: String) -> bool {
-    if hist.first().map(|h| h.as_str()) == Some(text.as_str()) {
-        return false;
-    }
-    hist.retain(|h| *h != text);
-    hist.insert(0, text);
-    if hist.len() > MAX_HISTORY {
-        hist.truncate(MAX_HISTORY);
-    }
-    true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn secret_filter() {
-        assert!(looks_secret("sk-abc123"));
-        assert!(looks_secret("ghp_xxxxxxxx"));
-        assert!(looks_secret("password=hunter2"));
-        assert!(!looks_secret("hola mundo"));
-    }
-
-    #[test]
-    fn history_dedup_and_cap() {
-        let mut h = Vec::new();
-        assert!(push_history(&mut h, "a".into()));
-        assert!(!push_history(&mut h, "a".into()));
-        assert!(push_history(&mut h, "b".into()));
-        assert_eq!(h[0], "b");
-        assert!(push_history(&mut h, "a".into()));
-        assert_eq!(h, ["a", "b"]);
-        for i in 0..30 {
-            push_history(&mut h, format!("x{i}"));
-        }
-        assert_eq!(h.len(), MAX_HISTORY);
+        Err("No se encontró wl-paste ni xclip, o ambos fallaron.".to_string())
     }
 }

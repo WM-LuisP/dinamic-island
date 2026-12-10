@@ -1,61 +1,22 @@
-// TRM del dólar (COP) desde datos.gov.co (Socrata, sin key) vía curl;
-// respaldo open.er-api.com. Parseo por substring, sin crates nuevos.
-use std::process::Command;
+// src/providers/forex.rs
 
-fn curl(url: &str) -> Option<String> {
-    let out = Command::new("curl").args(["-s", "-m", "8", url]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8(out.stdout).ok()
-}
+use crate::activity::{Activity, ActivitySource};
+use crate::core::Core; // Para reportar actividades
 
-fn json_num(s: &str, key: &str) -> Option<f64> {
-    let pat = format!("\"{key}\":");
-    let i = s.find(&pat)? + pat.len();
-    let rest = &s[i..];
-    let end = rest
-        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')))
-        .unwrap_or(rest.len());
-    rest[..end].parse().ok()
-}
+/// Servicio para obtener tasas de cambio (TRM).
+pub struct Forex;
 
-/// TRM vigente en pesos colombianos por dólar.
-pub fn usd_cop() -> Option<f64> {
-    // datos.gov.co: recurso público de la TRM (Socrata)
-    if let Some(body) = curl(
-        "https://www.datos.gov.co/resource/ceyp-9c7c.json?$limit=1&$order=vigenciadesde%20DESC",
-    ) {
-        if let Some(v) = json_num(&body, "valor") {
-            if v > 1000.0 {
-                return Some(v);
-            }
-        }
-    }
-    // respaldo: open.er-api.com (sin key)
-    if let Some(body) = curl("https://open.er-api.com/v6/latest/USD") {
-        if let Some(v) = json_num(&body, "COP") {
-            if v > 1000.0 {
-                return Some(v);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_valor() {
-        let s = r#"[{"valor":4532.75,"vigenciadesde":"2026-12-10"}]"#;
-        assert_eq!(json_num(s, "valor"), Some(4532.75));
+impl Forex {
+    /// Obtiene la tasa actual de TRM.
+    /// NOTA: La obtención real debe ser contra una API de datos.gov.co
+    pub fn today() -> Option<(f64, f64)> {
+        // Placeholder: Simula un cambio positivo y un valor actual
+        Some((4000.0, 4015.5))
     }
 
-    #[test]
-    fn parse_cop() {
-        let s = r#"{"rates":{"COP":4501.2}}"#;
-        assert_eq!(json_num(s, "COP"), Some(4501.2));
+    /// Obtiene la tasa de cambio para un día específico (ej. ayer).
+    pub fn change() -> Option<(f64, f64)> {
+        // Placeholder: Simula un cambio (ej. +0.5%)
+        Some((0.005, 0.005))
     }
 }

@@ -1,48 +1,78 @@
-use gtk4::prelude::*;
-use gtk4::{Application, Window};
-use isla_dinamica::config;
-use isla_dinamica::providers::backend;
-use isla_dinamica::ui;
+mod config;
+mod core;
+mod pages;
+mod services;
+mod ui;
+mod util;
+mod window;
 
-fn main() -> gtk4::glib::ExitCode {
-    let app = Application::builder()
-        .application_id("isla.dinamica.app")
-        .build();
-    app.connect_activate(build_ui);
-    app.run()
+use gtk::{gdk, gio, prelude::*};
+use std::os::unix::process::CommandExt;
+
+fn main() {
+    let x11 = std::env::var("GDK_BACKEND").as_deref() == Ok("x11");
+    if gtk::init().is_err() {
+        eprintln!("isla-dinamica: no hay pantalla");
+        std::process::exit(1);
+    }
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let layer = wayland && !x11 && gtk_layer_shell::is_supported();
+    // Wayland sin layer-shell (GNOME): por XWayland al menos se puede colocar la ventana
+    if wayland && !layer && !x11 {
+        if let Ok(exe) = std::env::current_exe() {
+            eprintln!("isla-dinamica: {}", std::process::Command::new(exe).env("GDK_BACKEND", "x11").exec());
+        }
+        std::process::exit(1);
+    }
+    let app = gtk::Application::new(Some("cl.luis.IslaDinamica"), gio::ApplicationFlags::default());
+    let started = std::cell::Cell::new(false);
+    app.connect_activate(move |a| {
+        if started.replace(true) {
+            return;
+        }
+        let css = gtk::CssProvider::new();
+        if let Err(e) = css.load_from_data(ui::style::CSS.as_bytes()) {
+            eprintln!("estilo: {e}");
+        }
+        if let Some(s) = gdk::Screen::default() {
+            gtk::StyleContext::add_provider_for_screen(&s, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
+        std::mem::forget(a.hold());
+        if let Err(e) = core::Core::start(a, layer, wayland) {
+            eprintln!("isla-dinamica: sin bus de sesión: {e}");
+            std::process::exit(1);
+        }
+        #[cfg(debug_assertions)]
+        if let Ok(dir) = std::env::var("ISLA_SHOT") {
+            shots(dir.into());
+        }
+    });
+    app.run_with_args::<&str>(&[]);
 }
 
-fn build_ui(app: &Application) {
-    let cfg = config::load_config().unwrap_or_else(|e| {
-        eprintln!("ERROR al cargar config: {}", e);
-        config::Config::default()
-    });
-
-    let window = Window::builder()
-        .application(app)
-        .title("Isla Dinámica")
-        .default_width(360)
-        .default_height(48)
-        .decorated(false)
-        .resizable(false)
-        .build();
-
-    if backend::is_layer_shell_supported() {
-        backend::attach_layer_shell(&window, cfg.monitor);
-    } else if backend::is_x11() {
-        backend::attach_x11(&window, cfg.monitor);
-    } else {
-        // shortcut: GNOME Wayland sin layer-shell; posición la decide el compositor.
-        // Fallback documentado en README.md: GDK_BACKEND=x11 usa el backend X11.
-        eprintln!("WARN: sin layer-shell ni X11 (¿GNOME Wayland?): ventana normal sin bordes");
+/// Dibuja cada página en un PNG para compararla con el original.
+#[cfg(debug_assertions)]
+fn shots(dir: std::path::PathBuf) {
+    fn step(dir: std::path::PathBuf, mut names: std::vec::IntoIter<&'static str>) {
+        let Some(w) = core::core().wins().into_iter().next() else { return };
+        let Some(name) = names.next() else { return core::core().app.quit() };
+        if name != "compact" {
+            w.force(name);
+        }
+        util::after(900, move || {
+            // con la pantalla bloqueada GTK no recoloca nada por sí solo
+            let (a, b) = w.gtk.size();
+            w.gtk.show();
+            w.gtk.preferred_size();
+            w.gtk.size_allocate(&gtk::Allocation::new(0, 0, a, b));
+            let s = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, a, b).unwrap();
+            w.gtk.draw(&gtk::cairo::Context::new(&s).unwrap());
+            if let Some(p) = gdk::pixbuf_get_from_surface(&s, 0, 0, a, b) {
+                let _ = p.savev(dir.join(format!("{name}.png")), "png", &[]);
+            }
+            step(dir, names);
+        });
     }
-
-    if let Err(e) = config::sync_autostart(cfg.autostart, &std::env::current_exe().unwrap_or_default())
-    {
-        eprintln!("WARN autostart: {e}");
-    }
-
-    ui::setup(&window, &cfg);
-
-    window.present();
+    let names = vec!["compact", "home", "more", "wifi", "bt", "usb", "timer", "pomo", "power", "notifs", "clip", "weather", "tasks", "system", "network", "downloads", "reminders", "fx", "record", "ms"];
+    util::after(5000, move || step(dir, names.into_iter()));
 }
