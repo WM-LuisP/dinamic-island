@@ -4,6 +4,7 @@ use crate::services::{downloads, fx, netmon, recorder, reminders, sysmon};
 use crate::services::{audio, audio::AudioWatch, clip::Clip, media::Media, media::Track, media::Volume, modes::Drives, modes::Modes,
                       net::Bluetooth, net::Radios, net::Wifi, notify, notify::Notif, notify::Notifications, pomodoro::Phase,
                       pomodoro::Pomodoro, power, power::Battery, servers::Servers, weather::Hour, weather::Weather};
+use crate::services::gitwatch::{GitWatch, Status};
 use crate::util::*;
 use crate::window::Win;
 use gtk::gdk_pixbuf::{Pixbuf, PixbufLoader};
@@ -91,6 +92,7 @@ pub struct Core {
     pub fx: fx::Fx,
     pub recorder: recorder::Recorder,
     pub servers: Servers,
+    pub git: GitWatch,
 }
 
 thread_local!(static CORE: OnceCell<&'static Core> = const { OnceCell::new() });
@@ -117,6 +119,7 @@ impl Core {
             pomo: RefCell::new(pomo), audio: AudioWatch::default(),
             sysmon: sysmon::SysMon::default(), netmon: netmon::NetMon::default(), downloads: downloads::Downloads::default(), reminders: reminders::Reminders::default(), fx: fx::Fx::default(), recorder: recorder::Recorder::default(),
             servers: Servers::default(),
+            git: GitWatch::default(),
         }));
         CORE.with(|k| k.set(c).ok().expect("el núcleo arranca una sola vez"));
         c.sync_features();
@@ -144,6 +147,7 @@ impl Core {
         c.netmon.start();
         c.downloads.start();
         c.servers.start();
+        c.git.start();
         c.reminders.load();
         c.fx.start();
         power::watch_lock();
@@ -492,6 +496,41 @@ impl Core {
             "restarting" => self.ev_pill(3.0, "view-refresh-symbolic", Some("orange"), &format!("Relanzando · {at}")),
             "failed" => self.ev_pill(6.0, "dialog-error-symbolic", Some("red"), &format!("No se pudo relanzar · {at}")),
             _ => self.ev_pill(6.0, "dialog-error-symbolic", Some("red"), &format!("Se cayó · {at}")),
+        }
+    }
+
+    /// Aviso propio de la isla (Git, GitHub…): tarjeta visible y queda en la lista de notificaciones.
+    pub fn alert(&self, app: &str, icon: &str, title: &str, body: &str, action: Option<Rc<dyn Fn()>>) {
+        let n = Rc::new(Notif { app: app.into(), icon: icon.into(), pixbuf: None, summary: title.into(),
+                                body: body.into(), desktop: String::new(), time: wall(), urgent: false,
+                                ms: None, action });
+        {
+            let mut l = self.notifs.borrow_mut();
+            l.insert(0, n.clone());
+            l.truncate(60);
+        }
+        self.unread.set(self.unread.get() + 1);
+        self.changed("notifs");
+        if !self.notif.dnd.get() {
+            let n2 = n.clone();
+            self.show_event(10.0, Event { kind: Kind::Card, icon: icon.into(), app: app.into(), title: title.into(),
+                                          body: body.into(), action: Some(Rc::new(move || core().open_notif(&n2))),
+                                          ..Default::default() });
+        }
+    }
+
+    pub fn ev_git(&self, kind: &str, s: &Status) {
+        let action: Rc<dyn Fn()> = { let p = s.path.clone(); Rc::new(move || open_path(std::path::Path::new(&p))) };
+        if kind == "ahead" {
+            self.alert(&format!("Git · {}", s.name), "go-up-symbolic",
+                       &format!("{} commit{} sin subir", s.ahead, if s.ahead == 1 { "" } else { "s" }),
+                       &format!("{} → {} · haz push para sincronizar", s.branch.as_deref().unwrap_or(""),
+                                s.upstream.as_deref().unwrap_or("")), Some(action));
+        } else {
+            self.alert(&format!("Git · {}", s.name), "emblem-synchronizing-symbolic",
+                       &format!("{} commit{} nuevo{} en {}", s.behind, if s.behind == 1 { "" } else { "s" },
+                                if s.behind == 1 { "" } else { "s" }, s.upstream.as_deref().unwrap_or("")),
+                       "Haz pull para sincronizar", Some(action));
         }
     }
 

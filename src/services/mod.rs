@@ -3,6 +3,7 @@ pub mod bus;
 pub mod clip;
 pub mod downloads;
 pub mod fx;
+pub mod gitwatch;
 pub mod media;
 pub mod modes;
 pub mod net;

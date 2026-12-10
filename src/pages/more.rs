@@ -21,7 +21,7 @@ const FEATURES: [(&str, &str, &str, bool); 17] = [
     ("downloads", "Descargas", "Progreso de las descargas de Chrome en la píldora y aviso al terminar", true),
     ("reminders", "Recordatorios", "Avisos a la hora que digas: «llamar a Ana en 20 min», «daily a las 9:30»", true),
     ("fx", "Dólar (TRM)", "TRM del día, su variación y un conversor USD ⇄ COP", true),
-    ("git", "Proyectos (git)", "Rama, cambios sin commit, commits por subir o bajar y stashes de tus repos", false),
+    ("git", "Proyectos (git)", "Rama, cambios sin commit, commits por subir o bajar y stashes de tus repos", true),
     ("presence", "Presencia (cámara)", "Si no hay nadie frente a la cámara ni usas el teclado o el ratón, bloquea y apaga la pantalla", false),
     ("bub_more", "Burbuja de tareas", "Si hay más actividades de las que caben, muestra una burbuja «+N» que abre la lista de tareas en curso", true),
 ];
