@@ -1,4 +1,4 @@
-pub mod bubbles;
+pub mod activity;
 pub mod dock;
 pub mod draw;
 pub mod pill;
