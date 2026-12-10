@@ -1,6 +1,6 @@
 //! Estado y servicios compartidos por las islas de todas las pantallas, y los avisos que muestran.
 use crate::config::Config;
-use crate::services::{downloads, fx, netmon, recorder, reminders, sysmon, actions};
+use crate::services::{downloads, fx, netmon, recorder, reminders, sysmon};
 use crate::services::{audio, audio::AudioWatch, clip::Clip, media::Media, media::Track, media::Volume, modes::Drives, modes::Modes,
                       net::Bluetooth, net::Radios, net::Wifi, notify, notify::Notif, notify::Notifications, pomodoro::Phase,
                       pomodoro::Pomodoro, power, power::Battery, weather::Hour, weather::Weather};
@@ -76,7 +76,6 @@ pub struct Core {
     pub battery: Battery,
     pub notif: Notifications,
     pub clip: Clip,
-    pub actions: actions::Actions,
     pub bt: Bluetooth,
     pub wifi: Wifi,
     pub radios: Radios,
@@ -115,7 +114,7 @@ impl Core {
             notif: Notifications::default(), clip: Clip::default(), bt: Bluetooth::default(), wifi: Wifi::default(),
             radios: Radios::default(), modes: Modes::default(), drives: Drives::new(), weather: Weather::default(),
             pomo: RefCell::new(pomo), audio: AudioWatch::default(),
-            sysmon: sysmon::SysMon::default(), netmon: netmon::NetMon::default(), downloads: downloads::Downloads::default(), reminders: reminders::Reminders::default(), fx: fx::Fx::default(), recorder: recorder::Recorder::default(), actions: actions::Actions,
+            sysmon: sysmon::SysMon::default(), netmon: netmon::NetMon::default(), downloads: downloads::Downloads::default(), reminders: reminders::Reminders::default(), fx: fx::Fx::default(), recorder: recorder::Recorder::default(),
         }));
         CORE.with(|k| k.set(c).ok().expect("el núcleo arranca una sola vez"));
         c.sync_features();
@@ -249,12 +248,6 @@ impl Core {
         if self.recorder.active() {
             self.changed("rec");
         }
-         // Reporte de métricas del sistema (Bloque A)
-         if let Ok(activities) = sysmon::report_system_activities() {
-             for activity in activities {
-                 self.show_event(activity.priority as f64 * 10.0, activity); // Usar prioridad para tiempo de visualización
-             }
-         }
         // «en 12 min» se actualiza cada minuto
         let minute = (wall() / 60.0) as u64;
         if self.minute.replace(minute) != minute {

@@ -1280,6 +1280,7 @@ impl Win {
     }
 
     /// Solo para comparar con el original: deja la isla en la página `page`.
+    #[cfg(debug_assertions)]
     pub fn force(&'static self, page: PageName) {
         self.hover.set(true);
         self.go(page);
