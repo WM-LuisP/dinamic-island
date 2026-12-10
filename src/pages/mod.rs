@@ -1,6 +1,7 @@
 //! Páginas del panel: piezas comunes y registro.
 #![allow(clippy::type_complexity)]
 pub mod capture;
+mod github;
 mod home;
 mod lists;
 mod more;
@@ -48,12 +49,13 @@ pub fn build(w: &'static Win) -> Vec<Page> {
         servers::servers(w),
         projects::projects(w),
     ];
+    v.extend(github::github_pages(w));
     v.extend(PENDING.iter().map(|(name, title)| pending(w, name, title)));
     v
 }
 
 /// Páginas del original que aún no se han portado.
-const PENDING: [(PageName, &str); 2] = [("github", "GitHub"), ("presence", "Presencia")];
+const PENDING: [(PageName, &str); 1] = [("presence", "Presencia")];
 
 fn pending(w: &'static Win, name: PageName, title: &str) -> Page {
     let root = page_box(w, title, None, "home");

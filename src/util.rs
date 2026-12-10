@@ -24,6 +24,23 @@ pub fn wall() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+/// Corre `job` en un hilo auxiliar y `done` con su resultado en el hilo de GTK (sin exigir `Send` a `done`).
+pub fn spawn_main<R, J, D>(job: J, done: D)
+where R: Send + 'static, J: FnOnce() -> R + Send + 'static, D: FnOnce(R) + 'static {
+    let (tx, rx) = glib::MainContext::channel::<R>(glib::Priority::DEFAULT_IDLE);
+    let mut done = Some(done);
+    rx.attach(None, move |r| { if let Some(d) = done.take() { d(r); } glib::ControlFlow::Break });
+    std::thread::spawn(move || { let _ = tx.send(job()); });
+}
+
+/// Como `glib::idle_add_once`, pero para cierres no-`Send` que SÓLO corren en el hilo de GTK
+/// (se lanza desde hilos auxiliares). Seguro porque el destino del cierre es siempre el hilo principal.
+pub fn idle_once<F: FnOnce() + 'static>(f: F) {
+    // el puntero viaja como `usize` (Send); el callback corre siempre una vez en el hilo principal
+    let p = Box::into_raw(Box::new(f)) as usize;
+    glib::idle_add_once(move || unsafe { let f = Box::from_raw(p as *mut F); f(); });
+}
+
 pub fn after(ms: u64, f: impl FnOnce() + 'static) {
     glib::timeout_add_local_once(Duration::from_millis(ms), f);
 }
@@ -68,6 +85,45 @@ pub fn spawn(argv: &[&str]) {
             std::thread::spawn(move || c.wait());
         }
     }
+}
+
+/// Ejecuta y espera (para llamar dentro de un hilo): entorno extra, tope de tiempo y salida capturada.
+/// `None` si ni siquiera se pudo lanzar; si se agota el tiempo, mata el proceso.
+pub fn exec(argv: &[&str], env: &[(&str, &str)], secs: u64) -> Option<(bool, String, String)> {
+    exec_in(None, argv, env, secs)
+}
+
+/// Como [`exec`], pero lanzado dentro de `cwd` si se da.
+pub fn exec_in(cwd: Option<&str>, argv: &[&str], env: &[(&str, &str)], secs: u64) -> Option<(bool, String, String)> {
+    let mut cmd = Command::new(argv.first()?);
+    cmd.args(&argv[1..]).envs(env.iter().copied()).stdin(Stdio::null())
+        .stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(d) = cwd { cmd.current_dir(d); }
+    let mut child = cmd.spawn().ok()?;
+    fn pipe<T: std::io::Read + Send + 'static>(mut r: Option<T>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(ref mut r) = r {
+                let _ = r.read_to_end(&mut b);
+            }
+            b
+        })
+    }
+    let (t_out, t_err) = (pipe(child.stdout.take()), pipe(child.stderr.take()));
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if start.elapsed() >= Duration::from_secs(secs) => {
+                let _ = child.kill();
+                break child.wait().ok()?;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return None,
+        }
+    };
+    let text = |t: std::thread::JoinHandle<Vec<u8>>| t.join().map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    Some((status.success(), text(t_out), text(t_err)))
 }
 
 /// Entrega `text` por la entrada estándar (portapapeles): no aparece en la línea de comandos.
@@ -212,6 +268,11 @@ pub fn ago(ts: f64) -> String {
     }
 }
 
+/// «2026-12-10T12:00:00Z» → segundos; `None` si no es una fecha ISO válida.
+pub fn iso_ts(text: &str) -> Option<f64> {
+    glib::DateTime::from_iso8601(text.trim(), None).ok().map(|d| d.to_unix() as f64)
+}
+
 /// «hace 5 min», «hace 3 h», «ayer», «hace 4 días», «13 nov»
 pub fn ago_long(ts: f64) -> String {
     let d = wall() - ts;
@@ -230,6 +291,9 @@ pub fn today_count(stamps: impl Iterator<Item = f64>) -> usize {
     let day = today();
     stamps.filter(|t| day_of(*t) == day).count()
 }
+
+/// Como [`today_count`] pero con marcas opcionales (sólo cuenta las que hay).
+pub fn today_count_opt(stamps: impl Iterator<Item = Option<f64>>) -> usize { today_count(stamps.flatten()) }
 
 pub fn bat_icon(pct: f64, charging: bool) -> String {
     let lvl = if pct > 85.0 { "full" } else if pct > 50.0 { "good" } else if pct > 20.0 { "low" } else { "caution" };
