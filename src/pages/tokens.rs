@@ -125,6 +125,7 @@ pub fn tokens(w: &'static Win) -> Page {
                 let row = hbox(8);
                 row.add_(&label(&s.title, "small"));
                 row.add_(&label(&s.model, "dim"));
+                row.add_(&label(&s.source, "dim small"));
                 row.end(&label(&format!("in {} · out {}", fmt_num(s.input), fmt_num(s.output)), "small"));
                 ses_list.add_(&row);
             }

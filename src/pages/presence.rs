@@ -1,11 +1,11 @@
 //! Página de presencia: configuración de detección facial y bloqueo.
 use super::{page_box, fold, Page, PageName};
 use crate::core::core;
-use crate::services::presence::PresenceState;
+use crate::services::presence::{PresenceMode, PresenceState};
 use crate::ui::w::*;
 use crate::util::{hm, spawn};
 use crate::window::Win;
-use gtk::{prelude::*, Align, Entry, CheckButton, SpinButton};
+use gtk::{prelude::*, Align, CheckButton, Entry, SpinButton};
 
 pub fn presence(w: &'static Win) -> Page {
     let root = page_box(w, "Presencia", None, "more");
@@ -21,6 +21,17 @@ pub fn presence(w: &'static Win) -> Page {
     state_box.fill(&state_label);
     body.add_(&state_box);
 
+    // Indicador de modo fantasma
+    let ghost_box = hbox(10);
+    ghost_box.set_margin_bottom(4);
+    ghost_box.set_no_show_all(true);
+    let ghost_icon = icon_px("emblem-unreadable-symbolic", 20);
+    ghost_box.add_(&ghost_icon);
+    let ghost_label = label("Modo fantasma: verificando presencia...", "dim small");
+    ghost_label.set_valign(Align::Center);
+    ghost_box.fill(&ghost_label);
+    body.add_(&ghost_box);
+
     // Widgets de configuración (definidos fuera del fold para acceso en fill)
     let start_entry = Entry::new();
     start_entry.set_text("08:00");
@@ -32,6 +43,12 @@ pub fn presence(w: &'static Win) -> Page {
     min_spin.set_value(5.0);
     let warn_spin = SpinButton::with_range(10.0, 300.0, 5.0);
     warn_spin.set_value(30.0);
+
+    // Selector de modo de validación
+    let mode_any = CheckButton::with_label("Cualquier persona (modo a)");
+    let mode_specific = CheckButton::with_label("Solo mi rostro (modo b)");
+    mode_any.set_active(true);
+    mode_specific.set_active(false);
 
     // Configuración
     if fold(&body, "presence_config", "Configuración", 0, 0, true) {
@@ -101,6 +118,29 @@ pub fn presence(w: &'static Win) -> Page {
         warn_row.end(&warn_spin);
         cfg_box.add_(&warn_row);
 
+        // Modo de validación
+        let mode_row = hbox(10);
+        mode_row.add_(&label("Modo de validación:", "dim"));
+        let mode_any_toggle = mode_any.clone();
+        let mode_specific_toggle = mode_specific.clone();
+        mode_any.connect_toggled(move |c| {
+            if c.is_active() {
+                let _ = mode_specific_toggle.set_active(false);
+                core().presence_set_mode(PresenceMode::Any);
+                core().changed("presence");
+            }
+        });
+        mode_specific.connect_toggled(move |c| {
+            if c.is_active() {
+                let _ = mode_any_toggle.set_active(false);
+                core().presence_set_mode(PresenceMode::Specific);
+                core().changed("presence");
+            }
+        });
+        mode_row.add_(&mode_any);
+        mode_row.add_(&mode_specific);
+        cfg_box.add_(&mode_row);
+
         body.add_(&cfg_box);
     }
 
@@ -131,7 +171,10 @@ pub fn presence(w: &'static Win) -> Page {
     let info = multi(
         "La detección de presencia usa la cámara para buscar rostros. \
         Si no detecta nadie y no hay actividad de teclado/ratón durante el tiempo configurado, \
-        muestra una cuenta atrás y luego bloquea la pantalla y la apaga. \
+        muestra una cuenta atrás y luego entra en modo fantasma (capturas cada 30s durante 1.5 min). \
+        Si tras eso aún no hay nadie, bloquea la pantalla. \
+        Movimiento de mouse o rostro detectado evitan el bloqueo. \
+        Videollamadas activas no cuentan como inactividad. \
         Funciona solo en el horario y días configurados.",
         "dim small",
         3,
@@ -142,6 +185,10 @@ pub fn presence(w: &'static Win) -> Page {
 
     let state_icon_clone = state_icon.clone();
     let state_label_clone = state_label.clone();
+    let ghost_box_clone = ghost_box.clone();
+    let ghost_label_clone = ghost_label.clone();
+    let mode_any_clone = mode_any.clone();
+    let mode_specific_clone = mode_specific.clone();
 
     let fill = move || {
         // Actualizar estado
@@ -150,10 +197,19 @@ pub fn presence(w: &'static Win) -> Page {
             PresenceState::Present => ("emblem-ok-symbolic", "Estado: Usuario presente ✓"),
             PresenceState::Away => ("user-away-symbolic", "Estado: Usuario ausente"),
             PresenceState::Warning => ("dialog-warning-symbolic", "Estado: Aviso - bloqueando pronto"),
+            PresenceState::Ghost => ("emblem-unreadable-symbolic", "Estado: Modo fantasma - verificando..."),
             PresenceState::Locking => ("system-lock-screen-symbolic", "Estado: Bloqueando pantalla..."),
         };
         state_icon_clone.set_from_icon_name(Some(icon), gtk::IconSize::LargeToolbar);
         state_label_clone.set_text(text);
+
+        // Mostrar/ocultar indicador fantasma
+        let is_ghost = core().presence_is_ghost();
+        ghost_box_clone.set_visible(is_ghost);
+        if is_ghost {
+            let progress = core().presence_ghost_progress();
+            ghost_label_clone.set_text(&format!("Modo fantasma: verificando presencia... ({:.0}%)", progress * 100.0));
+        }
 
         // Cargar valores de config
         let cfg = core().cfg.borrow();
@@ -164,6 +220,11 @@ pub fn presence(w: &'static Win) -> Page {
         warn_spin.set_value(p["warn"].as_u64().unwrap_or(30) as f64);
         let days: Vec<u8> = p["days"].as_array().unwrap_or(&vec![]).iter().filter_map(|v| v.as_u64().map(|x| x as u8)).collect();
         // Los checkboxes se actualizan solos por el binding
+
+        // Actualizar modo de validación
+        let mode = core().presence_get_mode();
+        mode_any_clone.set_active(mode == PresenceMode::Any);
+        mode_specific_clone.set_active(mode == PresenceMode::Specific);
     };
 
     Page {

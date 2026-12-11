@@ -22,6 +22,9 @@ pub struct DayTotals {
     pub cache_write: u64,
     pub reasoning: u64,
     pub cost: f64,
+    pub claude: u64,
+    pub codex: u64,
+    pub opencode: u64,
 }
 
 /// Una sesión individual.
@@ -29,6 +32,7 @@ pub struct DayTotals {
 pub struct Session {
     pub title: String,
     pub model: String,
+    pub source: String, // "claude", "codex", "opencode"
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
@@ -128,6 +132,9 @@ impl Tokens {
             dst.entry(day.clone()).or_default().cache_write += t.cache_write;
             dst.entry(day.clone()).or_default().reasoning += t.reasoning;
             dst.entry(day.clone()).or_default().cost += t.cost;
+            dst.entry(day.clone()).or_default().claude += t.claude;
+            dst.entry(day.clone()).or_default().codex += t.codex;
+            dst.entry(day.clone()).or_default().opencode += t.opencode;
         }
     }
 
@@ -212,12 +219,14 @@ impl Tokens {
                 entry.cache_write += day_cache_write;
                 entry.reasoning += day_reasoning;
                 entry.cost += day_cost;
+                entry.claude += day_input + day_output;
             }
 
             if session_input > 0 || session_output > 0 {
                 sessions.push(Session {
                     title: session_title,
                     model: session_model,
+                    source: "claude".into(),
                     input: session_input,
                     output: session_output,
                     cache_read: session_cache_read,
@@ -313,10 +322,12 @@ ORDER BY day;
             by_day.entry(day.clone()).or_default().cache_write += cache_write;
             by_day.entry(day.clone()).or_default().reasoning += reasoning;
             by_day.entry(day.clone()).or_default().cost += cost;
+            by_day.entry(day.clone()).or_default().opencode += input + output;
 
             sessions.push(Session {
                 title: format!("OpenCode ({day})"),
                 model: "opencode".into(),
+                source: "opencode".into(),
                 input,
                 output,
                 cache_read,

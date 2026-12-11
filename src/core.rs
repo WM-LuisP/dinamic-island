@@ -773,4 +773,30 @@ impl Core {
         self.presence.state.set(crate::services::presence::PresenceState::Away);
         self.refresh();
     }
+
+    /// Establece el modo de validación de presencia (any/specific).
+    pub fn presence_set_mode(&'static self, mode: crate::services::presence::PresenceMode) {
+        self.presence.set_mode(mode);
+        self.refresh();
+    }
+
+    /// Retorna el modo de validación actual.
+    pub fn presence_get_mode(&'static self) -> crate::services::presence::PresenceMode {
+        self.presence.get_mode()
+    }
+
+    /// Verifica si está en modo fantasma.
+    pub fn presence_is_ghost(&'static self) -> bool {
+        self.presence.is_ghost()
+    }
+
+    /// Retorna el progreso del modo fantasma (0.0 - 1.0).
+    pub fn presence_ghost_progress(&'static self) -> f64 {
+        self.presence.ghost_progress()
+    }
+
+    /// Establece el rostro de referencia para el modo specific.
+    pub fn presence_set_reference_face(&'static self, mat: opencv::core::Mat) {
+        self.presence.set_reference_face(mat);
+    }
 }
