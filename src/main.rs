@@ -1,6 +1,7 @@
 mod config;
 mod core;
 mod pages;
+mod platform;
 mod services;
 mod ui;
 mod util;
@@ -10,20 +11,16 @@ use gtk::{gdk, gio, prelude::*};
 use std::os::unix::process::CommandExt;
 
 fn main() {
-    let x11 = std::env::var("GDK_BACKEND").as_deref() == Ok("x11");
-    if gtk::init().is_err() {
-        eprintln!("isla-dinamica: no hay pantalla");
-        std::process::exit(1);
+    // Verificar --doctor antes de inicializar GTK completamente
+    if std::env::args().any(|a| a == "--doctor") {
+        platform::run_doctor();
     }
+
+    // Inicializar GTK y elegir backend
+    let backend = platform::init_gtk_and_backend();
+    let layer = backend == "layer-shell";
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-    let layer = wayland && !x11 && gtk_layer_shell::is_supported();
-    // Wayland sin layer-shell (GNOME): por XWayland al menos se puede colocar la ventana
-    if wayland && !layer && !x11 {
-        if let Ok(exe) = std::env::current_exe() {
-            eprintln!("isla-dinamica: {}", std::process::Command::new(exe).env("GDK_BACKEND", "x11").exec());
-        }
-        std::process::exit(1);
-    }
+
     let app = gtk::Application::new(Some("cl.luis.IslaDinamica"), gio::ApplicationFlags::default());
     let started = std::cell::Cell::new(false);
     app.connect_activate(move |a| {
