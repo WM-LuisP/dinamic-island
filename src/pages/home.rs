@@ -138,10 +138,11 @@ pub fn home(w: &'static Win) -> Page {
     let t_saver = Tile::new("power-profile-power-saver-symbolic", "Ahorro", || core().modes.toggle_saver(), None);
     let t_awake = Tile::new("caffeine-cup-full-symbolic", "Despierto", || core().modes.toggle_awake(), None);
     let t_pres = Tile::new("view-conceal-symbolic", "Presencia", move || w.go("presence"), go("presence"));
+    let t_tok = Tile::new("cpu-symbolic", "Tokens", move || w.go("tokens"), go("tokens"));
     let t_care = Tile::new("battery-level-80-symbolic", "Cuidar batería", || core().battery.toggle_care(), None);
     let tiles: Vec<&Tile> = [
         (&t_wifi, true), (&t_bt, true), (&t_air, true), (&t_dnd, c.notif.supported()), (&t_dark, m.dark_available()),
-        (&t_night, m.night_available()), (&t_saver, true), (&t_awake, m.awake_available()), (&t_pres, true), (&t_care, c.battery.care_supported()),
+        (&t_night, m.night_available()), (&t_saver, true), (&t_awake, m.awake_available()), (&t_pres, true), (&t_tok, true), (&t_care, c.battery.care_supported()),
     ].into_iter().filter(|t| t.1).map(|t| t.0).collect();
     let grid = gtk::Grid::new();
     grid.set_column_homogeneous(true);

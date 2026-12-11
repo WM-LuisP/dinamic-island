@@ -11,6 +11,7 @@ mod projects;
 mod servers;
 mod time;
 mod tools;
+mod tokens;
 mod weather;
 
 use crate::core::{core, Live};
@@ -50,6 +51,7 @@ pub fn build(w: &'static Win) -> Vec<Page> {
         servers::servers(w),
         projects::projects(w),
         presence::presence(w),
+        tokens::tokens(w),
     ];
     v.extend(github::github_pages(w));
     v

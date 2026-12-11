@@ -21,3 +21,4 @@ pub mod servers;
 pub mod sysmon;
 pub mod terminal;
 pub mod weather;
+pub mod tokens;

@@ -1,6 +1,6 @@
 //! Estado y servicios compartidos por las islas de todas las pantallas, y los avisos que muestran.
 use crate::config::Config;
-use crate::services::{downloads, fx, netmon, presence, recorder, reminders, sysmon};
+use crate::services::{downloads, fx, netmon, presence, recorder, reminders, sysmon, tokens};
 use crate::services::{audio, audio::AudioWatch, clip::Clip, media::Media, media::Track, media::Volume, modes::Drives, modes::Modes,
                       net::Bluetooth, net::Radios, net::Wifi, notify, notify::Notif, notify::Notifications, pomodoro::Phase,
                       pomodoro::Pomodoro, power, power::Battery, presence::Presence, servers::Servers, weather::Hour, weather::Weather};
@@ -100,6 +100,7 @@ pub struct Core {
     pub gh_services: RefCell<HashMap<String, Rc<RefCell<GitHub>>>>,
     pub deploys: Deploys,
     pub presence: Presence,
+    pub tokens: tokens::Tokens,
 }
 
 thread_local!(static CORE: OnceCell<&'static Core> = const { OnceCell::new() });
@@ -131,6 +132,7 @@ impl Core {
             gh_services: RefCell::default(),
             deploys: Deploys::default(),
             presence: Presence::default(),
+            tokens: tokens::Tokens::default(),
         }));
         CORE.with(|k| k.set(c).ok().expect("el núcleo arranca una sola vez"));
         c.sync_features();
@@ -167,6 +169,7 @@ impl Core {
         c.reminders.load();
         c.fx.start();
         c.presence.start();
+        c.tokens.start();
         power::watch_lock();
         c.tick();
         every(1000, || core().tick());

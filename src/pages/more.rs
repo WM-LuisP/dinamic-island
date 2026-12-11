@@ -6,7 +6,7 @@ use crate::window::Win;
 use gtk::{prelude::*, Align};
 
 /// (clave, título, descripción, ya portada)
-const FEATURES: [(&str, &str, &str, bool); 17] = [
+const FEATURES: [(&str, &str, &str, bool); 18] = [
     ("clock24", "Hora en formato 24 h", "Apágalo para ver la hora en 12 h (3:58 pm)", true),
     ("audio", "Audio en vivo", "Barras que siguen el sonido real, brillo al ritmo y aviso de llamadas o de apps que reproducen audio", true),
     ("privacy", "Cámara y micrófono", "Punto verde (cámara) o naranja (micrófono) en la píldora mientras una app los usa", true),
@@ -23,6 +23,7 @@ const FEATURES: [(&str, &str, &str, bool); 17] = [
     ("fx", "Dólar (TRM)", "TRM del día, su variación y un conversor USD ⇄ COP", true),
     ("git", "Proyectos (git)", "Rama, cambios sin commit, commits por subir o bajar y stashes de tus repos", true),
     ("presence", "Presencia (cámara)", "Si no hay nadie frente a la cámara ni usas el teclado o el ratón, bloquea y apaga la pantalla", true),
+    ("tokens", "Tokens", "Consumo de Claude Code y OpenCode: entrada, salida, caché y costo estimado", true),
     ("bub_more", "Burbuja de tareas", "Si hay más actividades de las que caben, muestra una burbuja «+N» que abre la lista de tareas en curso", true),
 ];
 
