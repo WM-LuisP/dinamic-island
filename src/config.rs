@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 pub struct Config {
     pub data: Map<String, Value>,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 fn defaults() -> Map<String, Value> {
@@ -16,7 +16,13 @@ fn defaults() -> Map<String, Value> {
         "git_folders": ["~/Documentos/WM"], "github_account": null, "account_folders": {}, "git_ignored": [],
         "servers_recent": [],
         "pomodoro": {"work": 25, "short": 5, "long": 15, "every": 4, "auto": true},
-        "presence": {"minutes": 5, "warn": 30, "paused_until": 0, "start": "08:00", "end": "18:00", "days": [0, 1, 2, 3, 4]}
+        "presence": {"minutes": 5, "warn": 30, "paused_until": 0, "start": "08:00", "end": "18:00", "days": [0, 1, 2, 3, 4]},
+        "quotas": {
+            "claude": {"daily": 1000000, "weekly": 5000000, "reset_daily": "00:00", "reset_weekly": "00:00"},
+            "codex": {"daily": 1000000, "weekly": 5000000, "reset_daily": "00:00", "reset_weekly": "00:00"},
+            "opencode": {"daily": 1000000, "weekly": 5000000, "reset_daily": "00:00", "reset_weekly": "00:00"},
+            "vscode": {"daily": 1000000, "weekly": 5000000, "reset_daily": "00:00", "reset_weekly": "00:00"}
+        }
     });
     match v {
         Value::Object(m) => m,

@@ -7,9 +7,9 @@ use crate::util::{every, wall};
 use gtk::glib;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Totales de un día por fuente.
@@ -25,6 +25,22 @@ pub struct DayTotals {
     pub claude: u64,
     pub codex: u64,
     pub opencode: u64,
+}
+
+/// Estado de cuota de un proveedor.
+#[derive(Clone, Debug)]
+pub struct ProviderQuota {
+    pub provider: String,
+    pub daily_spent: u64,
+    pub daily_limit: u64,
+    pub weekly_spent: u64,
+    pub weekly_limit: u64,
+    pub reset_daily: String,
+    pub reset_weekly: String,
+    pub daily_pct: f64,
+    pub weekly_pct: f64,
+    pub suggest_switch: bool,
+    pub best_alternative: Option<String>,
 }
 
 /// Una sesión individual.
@@ -136,6 +152,119 @@ impl Tokens {
             dst.entry(day.clone()).or_default().codex += t.codex;
             dst.entry(day.clone()).or_default().opencode += t.opencode;
         }
+    }
+
+    /// Calcula el estado de cuota de cada proveedor a partir del informe y la config.
+    pub fn provider_quotas(r: &TokenReport, cfg: &crate::config::Config) -> Vec<ProviderQuota> {
+        let providers = ["claude", "codex", "opencode", "vscode"];
+        let mut out: Vec<ProviderQuota> = Vec::new();
+
+        let today = chrono_hack_today();
+        let week_start_opt = Self::week_start(&today);
+
+        // Gastado por proveedor hoy y esta semana (suma input+output por fuente).
+        let mut daily_spent: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+        let mut weekly_spent: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+        for (day, d) in &r.by_day {
+            let key = day.as_str();
+            let is_today = key == today;
+            let is_week = week_start_opt.as_ref().map_or(false, |ws| {
+                let ws: &str = ws.as_str();
+                key >= ws && key <= today.as_str()
+            });
+            for p in providers {
+                let spent = match p {
+                    "claude" => d.claude,
+                    "codex" => d.codex,
+                    "opencode" => d.opencode,
+                    _ => 0,
+                };
+                if spent == 0 { continue; }
+                if is_today { *daily_spent.entry(p.to_string()).or_default() += spent; }
+                if is_week { *weekly_spent.entry(p.to_string()).or_default() += spent; }
+            }
+        }
+
+        // Mejor alternativa: proveedor con más espacio diario restante.
+        let mut best: Option<(String, f64)> = None;
+        for p in providers {
+            let limit = Self::quota_limit(cfg, p, "daily").unwrap_or(0);
+            let spent = daily_spent.get(p).copied().unwrap_or(0);
+            let remaining = limit.saturating_sub(spent);
+            let pct = if limit > 0 { spent as f64 / limit as f64 * 100.0 } else { 0.0 };
+            if pct < 80.0 {
+                let score = remaining as f64;
+                match best {
+                    None => best = Some((p.to_string(), score)),
+                    Some((_, s)) if score > s => best = Some((p.to_string(), score)),
+                    _ => {}
+                }
+            }
+        }
+
+        for p in providers {
+            let daily_limit = Self::quota_limit(cfg, p, "daily").unwrap_or(0);
+            let weekly_limit = Self::quota_limit(cfg, p, "weekly").unwrap_or(0);
+            let spent_d = daily_spent.get(p).copied().unwrap_or(0);
+            let spent_w = weekly_spent.get(p).copied().unwrap_or(0);
+            let daily_pct = if daily_limit > 0 { spent_d as f64 / daily_limit as f64 * 100.0 } else { 0.0 };
+            let weekly_pct = if weekly_limit > 0 { spent_w as f64 / weekly_limit as f64 * 100.0 } else { 0.0 };
+            let suggest_switch = daily_pct >= 80.0 && daily_pct <= 90.0;
+            let reset_daily = Self::quota_reset(cfg, p, "reset_daily").unwrap_or_else(|| "00:00".into());
+            let reset_weekly = Self::quota_reset(cfg, p, "reset_weekly").unwrap_or_else(|| "00:00".into());
+
+            out.push(ProviderQuota {
+                provider: p.to_string(),
+                daily_spent: spent_d,
+                daily_limit,
+                weekly_spent: spent_w,
+                weekly_limit,
+                reset_daily,
+                reset_weekly,
+                daily_pct,
+                weekly_pct,
+                suggest_switch,
+                best_alternative: if suggest_switch { best.clone().map(|(n, _)| n) } else { None },
+            });
+        }
+
+        out
+    }
+
+    /// Lee el límite de cuota (daily/weekly) de config para un proveedor.
+    fn quota_limit(cfg: &crate::config::Config, provider: &str, kind: &str) -> Option<u64> {
+        cfg.data.get("quotas")?
+            .get(provider)?
+            .get(kind)?
+            .as_u64()
+    }
+
+    /// Lee la hora de restauración de config para un proveedor.
+    fn quota_reset(cfg: &crate::config::Config, provider: &str, kind: &str) -> Option<String> {
+        cfg.data.get("quotas")?
+            .get(provider)?
+            .get(kind)?
+            .as_str()
+            .map(|s| s.to_string())
+    }
+
+    /// Lunes de la semana que contiene `today` (YYYY-MM-DD), aproximado.
+    fn week_start(today: &str) -> Option<String> {
+        let parts: Vec<u32> = today.split('-').filter_map(|s| s.parse().ok()).collect();
+        if parts.len() != 3 { return None; }
+        let (y, m, d) = (parts[0], parts[1], parts[2]);
+        // Día de la semana aproximado (Zeller simplificado, suficiente para agrupar).
+        let mut a = (14 - m) / 12;
+        let yy = y - a;
+        let mm = m + 12 * a - 2;
+        let dow = (d + yy + yy / 4 - yy / 100 + yy / 400 + (31 * mm) / 12) % 7;
+        let dias_rest = if dow == 0 { 6 } else { dow - 1 }; // lunes=0
+        let total = (y * 365 + y / 4 - y / 100 + y / 400 + (367 * m) / 12 + d) - dias_rest;
+        let ny = 1970 + (total / 365) as u32;
+        let ndoy = (total % 365) as u32;
+        let nm = 1 + (ndoy / 30) as u8;
+        let nd = 1 + (ndoy % 30) as u8;
+        Some(format!("{ny:04}-{nm:02}-{nd:02}"))
     }
 
     /// Lee los JSONL de Claude Code y acumula por día y sesión.
@@ -385,5 +514,72 @@ mod tests {
         assert_eq!(report.total_input(), 300);
         assert_eq!(report.total_output(), 150);
         assert_eq!(report.total_cost(), 0.03);
+    }
+
+    #[test]
+    fn provider_quotas_calcula_gastado_y_pct() {
+        let today = chrono_hack_today();
+        let mut report = TokenReport::default();
+        report.by_day.insert(today.clone(), DayTotals {
+            sessions: 1, input: 800_000, output: 100_000, claude: 900_000, ..Default::default()
+        });
+
+        let mut cfg = crate::config::Config { data: Default::default(), path: PathBuf::new() };
+        cfg.data.insert("quotas".into(), serde_json::json!({
+            "claude": {"daily": 1_000_000, "weekly": 5_000_000,
+                "reset_daily": "00:00", "reset_weekly": "00:00"}
+        }));
+
+        let qs = Tokens::provider_quotas(&report, &cfg);
+        let claude = qs.iter().find(|q| q.provider == "claude").unwrap();
+        assert_eq!(claude.daily_spent, 900_000);
+        assert_eq!(claude.daily_limit, 1_000_000);
+        assert!((claude.daily_pct - 90.0).abs() < 0.01);
+        assert!(claude.suggest_switch);
+    }
+
+    #[test]
+    fn provider_quotas_no_sugiere_bajo_80() {
+        let today = chrono_hack_today();
+        let mut report = TokenReport::default();
+        report.by_day.insert(today.clone(), DayTotals {
+            sessions: 1, input: 500_000, output: 100_000, claude: 600_000, ..Default::default()
+        });
+
+        let mut cfg = crate::config::Config { data: Default::default(), path: PathBuf::new() };
+        cfg.data.insert("quotas".into(), serde_json::json!({
+            "claude": {"daily": 1_000_000, "weekly": 5_000_000,
+                "reset_daily": "00:00", "reset_weekly": "00:00"}
+        }));
+
+        let qs = Tokens::provider_quotas(&report, &cfg);
+        let claude = qs.iter().find(|q| q.provider == "claude").unwrap();
+        assert!((claude.daily_pct - 60.0).abs() < 0.01);
+        assert!(!claude.suggest_switch);
+    }
+
+    #[test]
+    fn provider_quotas_mejor_alternativa() {
+        let today = chrono_hack_today();
+        let mut report = TokenReport::default();
+        report.by_day.insert(today.clone(), DayTotals {
+            sessions: 1, input: 850_000, output: 50_000, claude: 900_000, ..Default::default()
+        });
+        report.by_day.insert(format!("{} (ayer)", today), DayTotals {
+            sessions: 1, input: 100_000, output: 50_000, codex: 150_000, ..Default::default()
+        });
+
+        let mut cfg = crate::config::Config { data: Default::default(), path: PathBuf::new() };
+        cfg.data.insert("quotas".into(), serde_json::json!({
+            "claude": {"daily": 1_000_000, "weekly": 5_000_000,
+                "reset_daily": "00:00", "reset_weekly": "00:00"},
+            "codex": {"daily": 1_000_000, "weekly": 5_000_000,
+                "reset_daily": "00:00", "reset_weekly": "00:00"}
+        }));
+
+        let qs = Tokens::provider_quotas(&report, &cfg);
+        let claude = qs.iter().find(|q| q.provider == "claude").unwrap();
+        assert!(claude.suggest_switch);
+        assert_eq!(claude.best_alternative.as_deref(), Some("codex"));
     }
 }

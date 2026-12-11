@@ -799,4 +799,10 @@ impl Core {
     pub fn presence_set_reference_face(&'static self, mat: opencv::core::Mat) {
         self.presence.set_reference_face(mat);
     }
+
+    /// Devuelve el estado de cuota de cada proveedor de tokens.
+    pub fn tokens_provider_quotas(&'static self) -> Vec<crate::services::tokens::ProviderQuota> {
+        let r = &self.tokens.report.borrow();
+        crate::services::tokens::Tokens::provider_quotas(r, &self.cfg.borrow())
+    }
 }

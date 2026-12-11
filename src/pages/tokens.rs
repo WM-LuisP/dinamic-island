@@ -1,7 +1,7 @@
 //! Página de tokens: consumo de Claude Code y OpenCode.
 use super::{Page, PageName};
 use crate::core::core;
-use crate::services::tokens::{DayTotals, Session, TokenReport};
+use crate::services::tokens::{DayTotals, ProviderQuota, Session, TokenReport};
 use crate::ui::w::*;
 use crate::window::Win;
 use gtk::{prelude::*, Align};
@@ -68,6 +68,14 @@ pub fn tokens(w: &'static Win) -> Page {
     let dias_list = vbox(4);
     root.add_(&scroller(&dias_list, 200));
 
+    // ── cuotas por proveedor ──
+    let cuotas = label("CUOTAS POR PROVEEDOR", "section");
+    cuotas.set_margin_top(8);
+    root.add_(&cuotas);
+
+    let cuotas_list = vbox(4);
+    root.add_(&scroller(&cuotas_list, 160));
+
     // ── sesiones recientes ──
     let ses = label("SESIONES RECIENTES", "section");
     ses.set_margin_top(8);
@@ -112,6 +120,40 @@ pub fn tokens(w: &'static Win) -> Page {
         }
         if count == 0 {
             dias_list.add_(&label("Sin datos", "dim"));
+        }
+
+        // cuotas por proveedor
+        for child in cuotas_list.children() {
+            cuotas_list.remove(&child);
+        }
+        let qs = core().tokens_provider_quotas();
+        if qs.is_empty() {
+            cuotas_list.add_(&label("Sin cuotas configuradas", "dim"));
+        } else {
+            for q in &qs {
+                let row = vbox(2);
+                let top = hbox(8);
+                top.add_(&label(&q.provider, "small"));
+                top.end(&label(&format!("{:.0}% diario", q.daily_pct), "dim small"));
+                row.add_(&top);
+                let pb = gtk::ProgressBar::new();
+                pb.set_fraction(q.daily_pct.clamp(0.0, 100.0) / 100.0);
+                pb.set_show_text(true);
+                pb.set_text(Some(&format!(
+                    "{}/{} diario · {}/{} semanal · restaura {}",
+                    fmt_num(q.daily_spent), fmt_num(q.daily_limit),
+                    fmt_num(q.weekly_spent), fmt_num(q.weekly_limit),
+                    q.reset_daily
+                )));
+                row.add_(&pb);
+                if q.suggest_switch {
+                    if let Some(alt) = &q.best_alternative {
+                        let sug = label(&format!("→ sugerido: cambiar a {} (más tokens disponibles)", alt), "orange small");
+                        row.add_(&sug);
+                    }
+                }
+                cuotas_list.add_(&row);
+            }
         }
 
         // sesiones recientes
