@@ -13,6 +13,8 @@ pub struct PillState {
     pub pomodoro: bool,
     pub recording: bool,
     pub timer: bool,
+    /// hay consumo de tokens registrado (agentes activos)
+    pub tokens_activity: bool,
 }
 
 macro_rules! tiene {
@@ -31,6 +33,7 @@ pub const PILL_ORDER: &[PillRule] = &[
     ("presence", |s| s.presence_warning),
     ("event", |s| s.event),
     ("call", tiene!("call")),
+    ("tokens", |s| s.tokens_activity),
     ("media", |s| s.playing),
     ("pomodoro", |s| s.pomodoro),
     ("recording", |s| s.recording),

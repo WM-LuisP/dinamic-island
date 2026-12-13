@@ -58,11 +58,27 @@ pub struct Session {
     pub updated: f64,
 }
 
+/// Totales agregados por agente/modelo (sin truncar).
+#[derive(Clone, Default, Debug)]
+pub struct AgentTotals {
+    pub name: String,
+    pub source: String,
+    pub sessions: usize,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub reasoning: u64,
+    pub cost: f64,
+}
+
 /// Informe combinado de tokens.
 #[derive(Clone, Default, Debug)]
 pub struct TokenReport {
     pub by_day: BTreeMap<String, DayTotals>,
     pub sessions: Vec<Session>,
+    /// Agregado por agente/modelo calculado antes de truncar sesiones.
+    pub by_agent: Vec<AgentTotals>,
     pub claude_error: Option<String>,
     pub opencode_error: Option<String>,
 }
@@ -131,6 +147,28 @@ impl Tokens {
             report.opencode_error = Some("No se pudo leer ~/.local/share/opencode/opencode.db".into());
         }
 
+        // Agregado por agente/modelo (antes de truncar) para que la UI muestre "cada uno".
+        let mut agg: BTreeMap<String, AgentTotals> = BTreeMap::new();
+        for s in &report.sessions {
+            let key = if !s.model.is_empty() { format!("{}|{}", s.source, s.model) } else { format!("{}|{}", s.source, s.source) };
+            let a = agg.entry(key).or_insert_with(|| AgentTotals {
+                name: if !s.model.is_empty() { s.model.clone() } else { s.source.clone() },
+                source: s.source.clone(),
+                ..Default::default()
+            });
+            a.sessions += 1;
+            a.input += s.input;
+            a.output += s.output;
+            a.cache_read += s.cache_read;
+            a.cache_write += s.cache_write;
+            a.reasoning += s.reasoning;
+            a.cost += s.cost;
+        }
+        let mut by_agent: Vec<AgentTotals> = agg.into_values().collect();
+        by_agent.sort_by(|a, b| (b.input + b.output + b.cache_read + b.cache_write)
+            .cmp(&(a.input + a.output + a.cache_read + a.cache_write)));
+        report.by_agent = by_agent;
+
         // Ordenar sesiones por updated descendente, top 10
         report.sessions.sort_by(|a, b| b.updated.partial_cmp(&a.updated).unwrap_or(std::cmp::Ordering::Equal));
         report.sessions.truncate(10);
@@ -159,7 +197,7 @@ impl Tokens {
         let providers = ["claude", "codex", "opencode", "vscode"];
         let mut out: Vec<ProviderQuota> = Vec::new();
 
-        let today = chrono_hack_today();
+        let today = today_ymd();
         let week_start_opt = Self::week_start(&today);
 
         // Gastado por proveedor hoy y esta semana (suma input+output por fuente).
@@ -248,23 +286,14 @@ impl Tokens {
             .map(|s| s.to_string())
     }
 
-    /// Lunes de la semana que contiene `today` (YYYY-MM-DD), aproximado.
+    /// Lunes de la semana que contiene `today` (YYYY-MM-DD).
     fn week_start(today: &str) -> Option<String> {
-        let parts: Vec<u32> = today.split('-').filter_map(|s| s.parse().ok()).collect();
+        let parts: Vec<i64> = today.split('-').filter_map(|s| s.parse().ok()).collect();
         if parts.len() != 3 { return None; }
         let (y, m, d) = (parts[0], parts[1], parts[2]);
-        // Día de la semana aproximado (Zeller simplificado, suficiente para agrupar).
-        let mut a = (14 - m) / 12;
-        let yy = y - a;
-        let mm = m + 12 * a - 2;
-        let dow = (d + yy + yy / 4 - yy / 100 + yy / 400 + (31 * mm) / 12) % 7;
-        let dias_rest = if dow == 0 { 6 } else { dow - 1 }; // lunes=0
-        let total = (y * 365 + y / 4 - y / 100 + y / 400 + (367 * m) / 12 + d) - dias_rest;
-        let ny = 1970 + (total / 365) as u32;
-        let ndoy = (total % 365) as u32;
-        let nm = 1 + (ndoy / 30) as u8;
-        let nd = 1 + (ndoy % 30) as u8;
-        Some(format!("{ny:04}-{nm:02}-{nd:02}"))
+        let days = days_from_civil(y, m, d);
+        let dow = (days + 3).rem_euclid(7); // 0=Mon..6=Sun
+        Some(civil_from_days(days - dow))
     }
 
     /// Lee los JSONL de Claude Code y acumula por día y sesión.
@@ -280,13 +309,6 @@ impl Tokens {
 
         Self::walk_jsonl(&projects, &mut |path| {
             let content = fs::read_to_string(path).unwrap_or_default();
-            let mut day_input = 0u64;
-            let mut day_output = 0u64;
-            let mut day_cache_read = 0u64;
-            let mut day_cache_write = 0u64;
-            let mut day_reasoning = 0u64;
-            let mut day_cost = 0.0;
-            let mut day_sessions = 0usize;
             let mut session_title = Path::new(&path)
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -300,30 +322,42 @@ impl Tokens {
             let mut session_reasoning = 0u64;
             let mut session_cost = 0.0;
             let mut session_updated = 0.0;
+            let mut session_days: BTreeMap<String, DayTotals> = BTreeMap::new();
 
             for line in content.lines() {
                 let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-                let usage = &v["usage"];
-                if usage.is_null() {
-                    continue;
-                }
+                // Los logs reales de Claude guardan usage en message.usage (type=assistant).
+                let usage = if !v["message"]["usage"].is_null() { &v["message"]["usage"] } else { &v["usage"] };
+                if usage.is_null() || !usage.is_object() { continue; }
+
                 let ts = v["timestamp"].as_str().unwrap_or("");
-                let day = ts.get(..10).unwrap_or("").to_string();
+                let day = ts.get(..10).map(|s| s.to_string()).unwrap_or_else(|| today_ymd());
                 let input = usage["input_tokens"].as_u64().unwrap_or(0);
                 let output = usage["output_tokens"].as_u64().unwrap_or(0);
-                let cache_read = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0)
-                    + usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
-                let cache_write = 0u64; // Claude no separa cache_write
-                let reasoning = 0u64; // Claude no separa reasoning en usage
-                let cost = 0.0; // sin datos de costo en JSONL
+                let cache_read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
+                let cache_write = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+                let reasoning = usage.get("output_tokens_details")
+                    .and_then(|d| d.get("thinking_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .unwrap_or(0);
+                let cost = 0.0; // Claude JSONL no trae costo en USD
 
-                day_input += input;
-                day_output += output;
-                day_cache_read += cache_read;
-                day_cache_write += cache_write;
-                day_reasoning += reasoning;
-                day_cost += cost;
-                day_sessions += 1;
+                if let Some(m) = v["message"]["model"].as_str().or_else(|| v["model"].as_str()) {
+                    if !m.is_empty() { session_model = m.to_string(); }
+                }
+                if let Some(t) = v["title"].as_str().or_else(|| v["aiTitle"].as_str()) {
+                    if !t.is_empty() { session_title = t.to_string(); }
+                }
+
+                let e = session_days.entry(day).or_default();
+                e.sessions += 1; // conteo de respuestas con uso
+                e.input += input;
+                e.output += output;
+                e.cache_read += cache_read;
+                e.cache_write += cache_write;
+                e.reasoning += reasoning;
+                e.cost += cost;
+                e.claude += input + output;
 
                 session_input += input;
                 session_output += output;
@@ -333,28 +367,16 @@ impl Tokens {
                 session_cost += cost;
 
                 // updated: última timestamp del fichero
-                if let Ok(dt) = glib::DateTime::from_iso8601(ts, None) {
-                    session_updated = dt.to_unix() as f64;
+                if let Some(secs) = parse_ts_secs(ts) {
+                    if secs as f64 > session_updated { session_updated = secs as f64; }
                 }
             }
 
-            if day_sessions > 0 {
-                let today = chrono_hack_today();
-                let entry = by_day.entry(today.clone()).or_default();
-                entry.sessions += day_sessions;
-                entry.input += day_input;
-                entry.output += day_output;
-                entry.cache_read += day_cache_read;
-                entry.cache_write += day_cache_write;
-                entry.reasoning += day_reasoning;
-                entry.cost += day_cost;
-                entry.claude += day_input + day_output;
-            }
-
-            if session_input > 0 || session_output > 0 {
+            if !session_days.is_empty() {
+                Self::merge_days(&mut by_day, &session_days);
                 sessions.push(Session {
                     title: session_title,
-                    model: session_model,
+                    model: if session_model.is_empty() { "claude".into() } else { session_model },
                     source: "claude".into(),
                     input: session_input,
                     output: session_output,
@@ -396,25 +418,27 @@ impl Tokens {
             return Err("opencode.db no existe".into());
         }
 
+        // Consulta por sesión real (no agrega por día en SQL) para mostrar sesiones individuales.
         let sql = r#"
 SELECT
-  date(datetime(time_created / 1000, 'unixepoch')) as day,
-  COUNT(*) as sessions,
-  COALESCE(SUM(tokens_input), 0) as input,
-  COALESCE(SUM(tokens_output), 0) as output,
-  COALESCE(SUM(tokens_cache_read), 0) as cache_read,
-  COALESCE(SUM(tokens_cache_write), 0) as cache_write,
-  COALESCE(SUM(tokens_reasoning), 0) as reasoning,
-  COALESCE(SUM(cost), 0) as cost
+  COALESCE(NULLIF(title,''), id) as title,
+  COALESCE(model,'opencode') as model,
+  COALESCE(cost,0),
+  COALESCE(tokens_input,0),
+  COALESCE(tokens_output,0),
+  COALESCE(tokens_cache_read,0),
+  COALESCE(tokens_cache_write,0),
+  COALESCE(tokens_reasoning,0),
+  COALESCE(time_updated, time_created, 0),
+  COALESCE(time_created, time_updated, 0)
 FROM session_v2
-GROUP BY day
-ORDER BY day;
+ORDER BY COALESCE(time_updated, time_created, 0) DESC
+LIMIT 200;
 "#;
 
         let py = format!(
-            "import sqlite3,json,sys; conn=sqlite3.connect('{}'); cur=conn.execute({}); rows=cur.fetchall(); print(json.dumps([[str(r[0]), int(r[1]), int(r[2]), int(r[3]), int(r[4]), int(r[5]), int(r[6]), float(r[7])] for r in rows]))",
-            db.replace("'", "\\'"),
-            sql
+            "import sqlite3,json; conn=sqlite3.connect({:?}); cur=conn.execute({:?}); rows=cur.fetchall(); print(json.dumps([[str(r[0]),str(r[1]),float(r[2]),int(r[3]),int(r[4]),int(r[5]),int(r[6]),int(r[7]),int(r[8]),int(r[9])] for r in rows]))",
+            db, sql
         );
         let output = Command::new("python3")
             .args(["-c", &py])
@@ -432,38 +456,42 @@ ORDER BY day;
 
         for r in rows {
             let arr = r.as_array().ok_or("fila no es array")?;
-            if arr.len() < 8 {
-                continue;
-            }
-            let day = arr[0].as_str().unwrap_or("").to_string();
-            let s_count = arr[1].as_u64().unwrap_or(0) as usize;
-            let input = arr[2].as_u64().unwrap_or(0);
-            let output = arr[3].as_u64().unwrap_or(0);
-            let cache_read = arr[4].as_u64().unwrap_or(0);
-            let cache_write = arr[5].as_u64().unwrap_or(0);
-            let reasoning = arr[6].as_u64().unwrap_or(0);
-            let cost = arr[7].as_f64().unwrap_or(0.0);
+            if arr.len() < 10 { continue; }
+            let title = arr[0].as_str().unwrap_or("OpenCode").to_string();
+            let model = pretty_model(arr[1].as_str().unwrap_or("opencode"));
+            let cost = arr[2].as_f64().unwrap_or(0.0);
+            let input = arr[3].as_u64().unwrap_or(0);
+            let output_tok = arr[4].as_u64().unwrap_or(0);
+            let cache_read = arr[5].as_u64().unwrap_or(0);
+            let cache_write = arr[6].as_u64().unwrap_or(0);
+            let reasoning = arr[7].as_u64().unwrap_or(0);
+            let updated_ms = arr[8].as_i64().unwrap_or(0);
+            let created_ms = arr[9].as_i64().unwrap_or(0);
+            let day_ms = if updated_ms > 0 { updated_ms } else { created_ms };
+            let day = ymd_from_unix(day_ms / 1000);
 
-            by_day.entry(day.clone()).or_default().sessions += s_count;
-            by_day.entry(day.clone()).or_default().input += input;
-            by_day.entry(day.clone()).or_default().output += output;
-            by_day.entry(day.clone()).or_default().cache_read += cache_read;
-            by_day.entry(day.clone()).or_default().cache_write += cache_write;
-            by_day.entry(day.clone()).or_default().reasoning += reasoning;
-            by_day.entry(day.clone()).or_default().cost += cost;
-            by_day.entry(day.clone()).or_default().opencode += input + output;
+            let e = by_day.entry(day.clone()).or_default();
+            e.sessions += 1;
+            e.input += input;
+            e.output += output_tok;
+            e.cache_read += cache_read;
+            e.cache_write += cache_write;
+            e.reasoning += reasoning;
+            e.cost += cost;
+            e.opencode += input + output_tok;
 
+            // Incluir en agregado por agente aunque el consumo sea 0.
             sessions.push(Session {
-                title: format!("OpenCode ({day})"),
-                model: "opencode".into(),
+                title,
+                model,
                 source: "opencode".into(),
                 input,
-                output,
+                output: output_tok,
                 cache_read,
                 cache_write,
                 reasoning,
                 cost,
-                updated: wall(),
+                updated: (day_ms / 1000) as f64,
             });
         }
 
@@ -471,24 +499,96 @@ ORDER BY day;
     }
 }
 
-/// Hack: devuelve la fecha de hoy en formato YYYY-MM-DD sin depender de chrono.
-fn chrono_hack_today() -> String {
-    // Usamos el timestamp del sistema para obtener la fecha real
-    let now = std::time::SystemTime::now();
-    let dur = now.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let secs = dur.as_secs();
-    // Días desde epoch (aproximado, suficiente para agrupar por día)
-    let days = secs / 86400;
-    let year = 1970 + (days / 365) as u32;
-    let day_of_year = (days % 365) as u32;
-    let month = 1 + (day_of_year / 30) as u8;
-    let day = 1 + (day_of_year % 30) as u8;
-    format!("{year:04}-{month:02}-{day:02}")
+/// Normaliza el campo `model` de OpenCode: a veces guarda JSON (`{"id":…,"providerID":…}`).
+/// Devuelve el `id` legible cuando existe; si no, el texto original.
+fn pretty_model(raw: &str) -> String {
+    let s = raw.trim();
+    if s.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(s) {
+            if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
+                if !id.is_empty() {
+                    return id.to_string();
+                }
+            }
+        }
+    }
+    if s.is_empty() { "opencode".into() } else { s.to_string() }
+}
+
+/// Fecha de hoy en formato YYYY-MM-DD (calendario civil UTC), sin depender de chrono.
+pub fn today_ymd() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    ymd_from_unix(now)
+}
+
+/// Convierte un timestamp unix (segundos) a YYYY-MM-DD (UTC).
+pub fn ymd_from_unix(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    civil_from_days(days)
+}
+
+/// Algoritmo de Howard Hinnant: días desde epoch Unix -> fecha civil gregoriana.
+fn civil_from_days(z: i64) -> String {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u32; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (doy as i64) + if (doy as i64) < 306 { 31 + 28 + 2 } else { -306 + 2 + 31 }; // Mar-based month index
+    let d = mp - (153 * (mp / 61) + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+/// Parseo mínimo de timestamp ISO/RFC3339 a segundos unix (UTC). Soporta `YYYY-MM-DDTHH:MM:SSZ`.
+fn parse_ts_secs(ts: &str) -> Option<i64> {
+    if ts.len() < 19 { return None; }
+    let y: i64 = ts.get(0..4)?.parse().ok()?;
+    let mo: i64 = ts.get(5..7)?.parse().ok()?;
+    let d: i64 = ts.get(8..10)?.parse().ok()?;
+    let h: i64 = ts.get(11..13)?.parse().ok()?;
+    let mi: i64 = ts.get(14..16)?.parse().ok()?;
+    let s: i64 = ts.get(17..19)?.parse().ok()?;
+    let days = days_from_civil(y, mo, d);
+    Some(days * 86_400 + h * 3_600 + mi * 60 + s)
+}
+
+/// Lunes de la semana que contiene `today` (YYYY-MM-DD).
+fn week_start(today: &str) -> Option<String> {
+    let parts: Vec<i64> = today.split('-').filter_map(|s| s.parse().ok()).collect();
+    if parts.len() != 3 { return None; }
+    let (y, m, d) = (parts[0], parts[1], parts[2]);
+    // days since epoch for the date
+    let days = days_from_civil(y, m, d);
+    // 1970-01-01 was a Thursday (dow=4, Mon=0)
+    let dow = (days + 3).rem_euclid(7); // 0=Mon..6=Sun
+    Some(civil_from_days(days - dow))
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u32;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) as u32 + 2) / 5 + d as u32 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pretty_model_extrae_id_de_json() {
+        assert_eq!(pretty_model(r#"{"id":"deepseek-v4.1-flash-free","providerID":"opencode"}"#), "deepseek-v4.1-flash-free");
+        assert_eq!(pretty_model("claude-sonnet-4"), "claude-sonnet-4");
+        assert_eq!(pretty_model(""), "opencode");
+    }
 
     #[test]
     fn merge_days_suma_totales() {
@@ -518,7 +618,7 @@ mod tests {
 
     #[test]
     fn provider_quotas_calcula_gastado_y_pct() {
-        let today = chrono_hack_today();
+        let today = today_ymd();
         let mut report = TokenReport::default();
         report.by_day.insert(today.clone(), DayTotals {
             sessions: 1, input: 800_000, output: 100_000, claude: 900_000, ..Default::default()
@@ -540,7 +640,7 @@ mod tests {
 
     #[test]
     fn provider_quotas_no_sugiere_bajo_80() {
-        let today = chrono_hack_today();
+        let today = today_ymd();
         let mut report = TokenReport::default();
         report.by_day.insert(today.clone(), DayTotals {
             sessions: 1, input: 500_000, output: 100_000, claude: 600_000, ..Default::default()
@@ -560,7 +660,7 @@ mod tests {
 
     #[test]
     fn provider_quotas_mejor_alternativa() {
-        let today = chrono_hack_today();
+        let today = today_ymd();
         let mut report = TokenReport::default();
         report.by_day.insert(today.clone(), DayTotals {
             sessions: 1, input: 850_000, output: 50_000, claude: 900_000, ..Default::default()

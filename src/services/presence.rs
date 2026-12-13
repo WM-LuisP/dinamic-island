@@ -256,6 +256,146 @@ impl Presence {
         }
     }
 
+    /// ¿Hay un rostro de referencia guardado?
+    pub fn has_reference_face(&self) -> bool {
+        self.reference_face.borrow().as_ref().map(|m| !m.empty()).unwrap_or(false)
+    }
+
+    /// Borra el rostro de referencia (disco + memoria).
+    pub fn clear_reference_face(&self) {
+        *self.reference_face.borrow_mut() = None;
+        if let Ok(home) = std::env::var("HOME") {
+            let _ = std::fs::remove_file(format!("{home}/.config/isla/face_reference.png"));
+        }
+    }
+
+    /// Captura un rostro desde la cámara y lo guarda como referencia.
+    /// Devuelve Ok(()) o un mensaje de error legible.
+    pub fn capture_reference_face(&self) -> Result<(), String> {
+        self.ensure_camera().map_err(|e| format!("No se pudo abrir la cámara: {e}"))?;
+        self.ensure_cascade().map_err(|e| format!("No se pudo cargar detector facial: {e}"))?;
+
+        let mut cam_guard = self.camera.lock().unwrap();
+        let cam = cam_guard.as_mut().ok_or("Cámara no disponible")?;
+        let mut frame = core::Mat::default();
+        // algunos drivers entregan el primer frame vacío/calibrando
+        let mut ok = false;
+        for _ in 0..10 {
+            if cam.read(&mut frame).is_ok() && !frame.empty() { ok = true; break; }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+        if !ok { return Err("No se pudo leer un frame de la cámara".into()); }
+        drop(cam_guard);
+
+        let mut gray = core::Mat::default();
+        imgproc::cvt_color(&frame, &mut gray, imgproc::COLOR_BGR2GRAY, 0).map_err(|e| e.to_string())?;
+        let mut gray_eq = core::Mat::default();
+        imgproc::equalize_hist(&gray, &mut gray_eq).map_err(|e| e.to_string())?;
+
+        let mut faces = core::Vector::<core::Rect>::new();
+        let mut cascade_guard = self.face_cascade.lock().unwrap();
+        let cascade = cascade_guard.as_mut().ok_or("Detector facial no cargado")?;
+        cascade.detect_multi_scale(&gray_eq, &mut faces, 1.1, 3, objdetect::CASCADE_SCALE_IMAGE, core::Size::new(60, 60), core::Size::new(0, 0)).map_err(|e| e.to_string())?;
+        drop(cascade_guard);
+
+        if faces.is_empty() {
+            return Err("No se detectó ningún rostro. Mira a la cámara con buena luz.".into());
+        }
+        // tomar el rostro más grande
+        let mut best = faces.get(0).map_err(|e| e.to_string())?;
+        for i in 1..faces.len() {
+            let r = faces.get(i).map_err(|e| e.to_string())?;
+            if r.width * r.height > best.width * best.height { best = r; }
+        }
+        let roi = core::Mat::roi(&gray_eq, best).map_err(|e| e.to_string())?;
+        let mut resized = core::Mat::default();
+        imgproc::resize(&roi, &mut resized, core::Size::new(100, 100), 0.0, 0.0, imgproc::INTER_AREA).map_err(|e| e.to_string())?;
+        let mut norm = core::Mat::default();
+        imgproc::equalize_hist(&resized, &mut norm).map_err(|e| e.to_string())?;
+        self.reference_face.borrow_mut().replace(norm);
+        self.save_reference_face();
+        Ok(())
+    }
+
+    /// Prueba de detección: devuelve un mensaje para mostrar al usuario.
+    pub fn test_detection(&self) -> String {
+        if let Err(e) = self.ensure_camera() { return format!("Cámara no disponible: {e}"); }
+        if let Err(e) = self.ensure_cascade() { return format!("Detector no disponible: {e}"); }
+
+        let mut cam_guard = self.camera.lock().unwrap();
+        let Some(cam) = cam_guard.as_mut() else { return "Cámara no disponible".into(); };
+        let mut frame = core::Mat::default();
+        let mut ok = false;
+        for _ in 0..10 {
+            if cam.read(&mut frame).is_ok() && !frame.empty() { ok = true; break; }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+        if !ok { return "No se pudo capturar imagen de la cámara".into(); }
+        drop(cam_guard);
+
+        let mut gray = core::Mat::default();
+        if imgproc::cvt_color(&frame, &mut gray, imgproc::COLOR_BGR2GRAY, 0).is_err() { return "Error procesando imagen".into(); }
+        let mut gray_eq = core::Mat::default();
+        let _ = imgproc::equalize_hist(&gray, &mut gray_eq);
+
+        let mut faces = core::Vector::<core::Rect>::new();
+        let mut cascade_guard = self.face_cascade.lock().unwrap();
+        let Some(cascade) = cascade_guard.as_mut() else { return "Detector no cargado".into(); };
+        let _ = cascade.detect_multi_scale(&gray_eq, &mut faces, 1.1, 3, objdetect::CASCADE_SCALE_IMAGE, core::Size::new(40, 40), core::Size::new(0, 0));
+        drop(cascade_guard);
+
+        let n = faces.len();
+        if n == 0 { return "No se detectó ningún rostro.".into(); }
+        let mode = self.mode.get();
+        match mode {
+            PresenceMode::Any => format!("Detectado: {} rostro(s). Modo 'cualquier persona' => presente.", n),
+            PresenceMode::Specific => {
+                if !self.has_reference_face() {
+                    format!("Detectado: {} rostro(s), pero no hay rostro de referencia registrado.", n)
+                } else if self.match_face() {
+                    format!("Detectado: {} rostro(s). Coincide con tu rostro registrado ✓", n)
+                } else {
+                    format!("Detectado: {} rostro(s), pero NO coincide con tu rostro registrado.", n)
+                }
+            }
+        }
+    }
+
+    /// Asegura que la cámara esté abierta (la abre si no).
+    fn ensure_camera(&self) -> opencv::Result<()> {
+        let mut guard = self.camera.lock().unwrap();
+        let needs_open = guard.as_ref().map(|c| !c.is_opened().unwrap_or(false)).unwrap_or(true);
+        if needs_open {
+            let mut cam = videoio::VideoCapture::new(0, videoio::CAP_ANY)?;
+            if !cam.is_opened()? {
+                return Err(opencv::Error::new(core::StsError, "No se pudo abrir la cámara"));
+            }
+            cam.set(videoio::CAP_PROP_FRAME_WIDTH, 320.0)?;
+            cam.set(videoio::CAP_PROP_FRAME_HEIGHT, 240.0)?;
+            cam.set(videoio::CAP_PROP_FPS, 5.0)?;
+            *guard = Some(cam);
+        }
+        Ok(())
+    }
+
+    /// Asegura que el cascade esté cargado.
+    fn ensure_cascade(&self) -> opencv::Result<()> {
+        let mut guard = self.face_cascade.lock().unwrap();
+        if guard.is_none() {
+            let mut cascade = objdetect::CascadeClassifier::default()?;
+            let cascade_path = format!(
+                "{}/haarcascade_frontalface_default.xml",
+                std::env::var("OPENCV_HAAR_CASCADES").unwrap_or_else(|_| "/usr/share/opencv4/haarcascades".to_string())
+            );
+            let loaded = cascade.load(&cascade_path)?;
+            if !loaded || cascade.empty()? {
+                return Err(opencv::Error::new(core::StsError, "No se pudo cargar haarcascade"));
+            }
+            *guard = Some(cascade);
+        }
+        Ok(())
+    }
+
     /// Carga el clasificador Haar para detección de rostros.
     fn load_face_cascade(&self) -> opencv::Result<()> {
         let mut cascade = objdetect::CascadeClassifier::default()?;

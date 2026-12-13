@@ -77,6 +77,8 @@ pub struct Win {
     glow_drawn: Cell<f64>,
     glow_on: Cell<bool>,
     glow_tick: Cell<bool>,
+    /// índice para rotar entre agentes con consumo de tokens
+    tok_rot_idx: Cell<usize>,
     // widgets
     gdrag: gtk::GestureDrag,
     stack: Stack,
@@ -96,6 +98,10 @@ pub struct Win {
     c_eq: Bars,
     c_dots: Dots,
     c_wicon: WeatherIcon,
+    /// progreso de tokens en la píldora minimizada (entre la hora y el clima)
+    c_tok: gtk::Box,
+    c_tok_bar: LevelBar,
+    c_tok_lb: Label,
     k_left: Stack,
     k_icon: gtk::Image,
     k_art: Art,
@@ -122,12 +128,14 @@ struct Compact<'a> {
     text_accent: Option<&'a str>,
     weather: Option<&'a str>,
     clock: bool,
+    /// muestra el progreso de tokens del agente activo (píldora minimizada)
+    tokens: bool,
 }
 
 impl Default for Compact<'_> {
     fn default() -> Self {
         Self { left: "icon", icon: "", accent: None, text: "", level: None, right: "", right_text: "", right_accent: None,
-               xalign: 0.0, text_accent: None, weather: None, clock: true }
+               xalign: 0.0, text_accent: None, weather: None, clock: true, tokens: false }
     }
 }
 
@@ -162,6 +170,26 @@ fn split_hm(t: &str) -> Option<(&str, &str)> {
     let (a, b) = t.split_once(':')?;
     let digits = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
     ((1..=2).contains(&a.len()) && b.len() == 2 && digits(a) && digits(b)).then_some((a, b))
+}
+
+fn fmt_tok(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.0}K", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+fn provider_label(p: &str) -> &str {
+    match p {
+        "claude" => "Claude",
+        "opencode" => "OpenCode",
+        "codex" => "Codex",
+        "vscode" => "VS Code",
+        other => other,
+    }
 }
 
 impl Win {
@@ -210,6 +238,19 @@ impl Win {
         let (c_right, c_rlabel, c_eq) = (Stack::new(), fixed("", "c-text", 1.0), Bars::pill(audio::levels));
         c_right.add_named(&c_rlabel, "label");
         c_right.add_named(&c_eq.area, "eq");
+        // Progreso de tokens: se coloca antes que el clima (a su izquierda).
+        let c_tok = hbox(5);
+        let c_tok_bar = level_bar();
+        c_tok_bar.set_size_request(34, -1);
+        c_tok_bar.set_halign(Align::Center);
+        c_tok_bar.style_context().add_class("tokbar");
+        let c_tok_lb = fixed("", "time-small", 0.0);
+        c_tok.add_(&c_tok_bar);
+        c_tok.add_(&c_tok_lb);
+        c_tok.show_all();
+        c_tok.set_no_show_all(true);
+        c_tok.set_visible(false);
+
         let c_dots = Dots::new();
         c_dots.area.set_no_show_all(true);
         c_box.end(&c_dots.area);
@@ -217,6 +258,7 @@ impl Win {
         let c_wicon = WeatherIcon::new(18, false);
         c_wicon.area.set_no_show_all(true);
         c_box.end(&c_wicon.area);
+        c_box.end(&c_tok); // queda a la izquierda del clima, entre la hora y él
 
         // ── tarjeta de aviso ──
         let card = hbox(12);
@@ -306,8 +348,9 @@ impl Win {
             layout: Cell::default(), x11_geo: Cell::default(), nav_t: Cell::default(), inside: Cell::default(), card_hold: Cell::default(),
             acts: RefCell::default(), shown: RefCell::default(), bubbles: RefCell::default(), bub_ext: Cell::default(), pad: Cell::default(),
             card_rgb: Cell::new(BLUE), art_seen: RefCell::default(), glow: Cell::default(), glow_drawn: Cell::default(),
-            glow_on: Cell::default(), glow_tick: Cell::default(), gdrag, stack, outer, bub_box, bub, c_box, c_time, c_left, c_icon, c_art,
-            c_center, c_label, c_level, c_right, c_rlabel, c_eq, c_dots, c_wicon, k_left, k_icon, k_art, k_app, k_title, k_body, k_hint, a_sub,
+            glow_on: Cell::default(), glow_tick: Cell::default(), tok_rot_idx: Cell::default(), gdrag, stack, outer, bub_box, bub, c_box, c_time, c_left, c_icon, c_art,
+            c_center, c_label, c_level, c_right, c_rlabel, c_eq, c_dots, c_wicon, c_tok, c_tok_bar, c_tok_lb,
+            k_left, k_icon, k_art, k_app, k_title, k_body, k_hint, a_sub,
         }));
         w.connect(&ev);
         let pages = pages::build(w);
@@ -319,6 +362,14 @@ impl Win {
         w.place();
         w.gtk.show_all();
         w.refresh();
+
+        // Iniciar rotación de tokens cada 5 segundos (solo si hay múltiples agentes)
+        crate::util::every(5000, || {
+            for w in core().wins() {
+                w.rotate_tokens_pill();
+            }
+        });
+
         w
     }
 
@@ -1024,7 +1075,87 @@ impl Win {
         lb.set_text(&t);
     }
 
+    /// Consumo DIARIO del agente en uso: el de la sesión actualizada más
+    /// recientemente (Claude u OpenCode). Barra + consumido/límite/restante.
+    fn refresh_tokens_pill(&self) {
+        self.refresh_tokens_pill_for_source(None);
+    }
+
+    /// Refresca la píldora de tokens para un agente específico (o rota si es None).
+    fn refresh_tokens_pill_for_source(&self, source_override: Option<&str>) {
+        let c = core();
+        let r = c.tokens.report.borrow();
+        let qs = c.tokens_provider_quotas();
+
+        // Filtrar sesiones con consumo real
+        let agents: Vec<_> = r.sessions.iter()
+            .filter(|s| s.input + s.output > 0)
+            .collect();
+
+        if agents.is_empty() {
+            return self.c_tok.set_visible(false);
+        }
+
+        // Determinar qué agente mostrar
+        let (source, updated) = if let Some(src) = source_override {
+            // Buscar el agente específico
+            match agents.iter().find(|s| s.source == src) {
+                Some(s) => (s.source.clone(), s.updated),
+                None => return self.c_tok.set_visible(false),
+            }
+        } else {
+            // Rotar: usar el índice actual
+            let idx = self.tok_rot_idx.get() % agents.len();
+            let s = agents[idx];
+            (s.source.clone(), s.updated)
+        };
+
+        let Some(q) = qs.iter().find(|q| q.provider == source) else {
+            return self.c_tok.set_visible(false);
+        };
+
+        // Diario; si ese agente no tuviera límite diario, se usa el semanal.
+        let (pct, spent, limit) = if q.daily_limit > 0 {
+            (q.daily_pct, q.daily_spent, q.daily_limit)
+        } else if q.weekly_limit > 0 {
+            (q.weekly_pct, q.weekly_spent, q.weekly_limit)
+        } else {
+            return self.c_tok.set_visible(false);
+        };
+
+        self.c_tok_bar.set_value((pct / 100.0).clamp(0.0, 1.0));
+        let restante = limit.saturating_sub(spent);
+        let activa = wall() - updated <= 900.0;
+        let punto = if activa { "●" } else { "○" };
+        self.c_tok_lb.set_text(&format!(
+            "{} {} {} / {} · quedan {}",
+            punto, provider_label(&source), fmt_tok(spent), fmt_tok(limit), fmt_tok(restante)
+        ));
+    }
+
+    /// Avanza al siguiente agente con consumo de tokens.
+    fn rotate_tokens_pill(&self) {
+        let c = core();
+        let r = c.tokens.report.borrow();
+        let agents: Vec<_> = r.sessions.iter()
+            .filter(|s| s.input + s.output > 0)
+            .collect();
+
+        if agents.len() <= 1 {
+            return; // No hay nada que rotar
+        }
+
+        self.tok_rot_idx.set((self.tok_rot_idx.get() + 1) % agents.len());
+        self.refresh_tokens_pill_for_source(None);
+    }
+
     fn compact(&self, p: Compact) {
+        // En la píldora horizontal va entre la hora y el clima; en vertical no cabe.
+        let tok = p.tokens && !self.vertical.get();
+        self.c_tok.set_visible(tok);
+        if tok {
+            self.refresh_tokens_pill();
+        }
         self.c_time.set_visible(p.clock);
         if p.clock {
             self.vtext(&self.c_time, &hm(), 8);
@@ -1215,7 +1346,7 @@ impl Win {
                 self.compact(Compact {
                     left: if dot { "icon" } else { "" }, icon: "preferences-system-notifications-symbolic", accent: Some("red"),
                     text: &hm(), xalign: if wd.is_some() { 0.0 } else { 0.5 }, right: if wd.is_some() { "label" } else { "" },
-                    right_text: &temp, weather: wd.map(|d| d.kind.as_str()), clock: false, ..Default::default()
+                    right_text: &temp, weather: wd.map(|d| d.kind.as_str()), clock: false, tokens: true, ..Default::default()
                 });
                 let low = match (wd.is_some(), dot) {
                     (true, true) => 209,
@@ -1266,10 +1397,12 @@ impl Win {
         }
         let acts = activities(c, &l);
         let (card, live) = c.event.borrow().as_ref().map_or((false, false), |e| (e.kind == Kind::Card, now < e.until));
+        let r = c.tokens.report.borrow();
+        let tokens_activity = r.sessions.iter().any(|s| s.input + s.output > 0);
         let st = PillState {
             alert: now < c.alert_until.get(), card_hold: self.card_hold.get() && card, hover: self.hover.get(), presence_warning: false,
             event: live, activities: acts.iter().map(|a| a.key).collect(), playing: l.playing, pomodoro: c.pomo.borrow().active,
-            recording: c.recorder.active(), timer: l.timer_left.is_some(),
+            recording: c.recorder.active(), timer: l.timer_left.is_some(), tokens_activity,
         };
         *self.acts.borrow_mut() = acts;
         self.shown.borrow_mut().clear();

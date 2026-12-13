@@ -62,6 +62,14 @@ button.big.confirm { background: #ff453a; }
 levelbar trough { min-height: 4px; border: none; border-radius: 2px; background: rgba(255,255,255,0.18); padding: 0; }
 levelbar block.filled { border: none; border-radius: 2px; background: #f5f5f7; }
 levelbar block.empty { border: none; background: transparent; }
+levelbar.tokbar trough { min-height: 4px; background: rgba(255,255,255,0.22); }
+levelbar.tokbar block.filled { background: #0a84ff; }
+/* Barras de progreso: las pintamos nosotros para que se vean igual con cualquier
+   tema de GTK (Budgie/Pocillo, Adwaita, etc.) y no dependan del tema del escritorio. */
+progressbar { min-height: 10px; }
+progressbar trough { min-height: 10px; border: none; border-radius: 5px; background: rgba(255,255,255,0.18); padding: 0; box-shadow: none; }
+progressbar progress { min-height: 10px; border: none; border-radius: 5px; background: #0a84ff; box-shadow: none; }
+progressbar text { color: #f5f5f7; font-size: 10px; font-weight: 600; }
 scale trough { min-height: 6px; border-radius: 3px; background: rgba(255,255,255,0.18); border: none; }
 scale highlight { background: #f5f5f7; border-radius: 3px; border: none; }
 scale slider { min-width: 14px; min-height: 14px; border-radius: 7px; background: #f5f5f7; border: none; box-shadow: none; }

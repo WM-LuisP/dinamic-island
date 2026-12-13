@@ -1,11 +1,11 @@
 //! Página de presencia: configuración de detección facial y bloqueo.
-use super::{page_box, fold, Page, PageName};
+use super::{page_box, fold, Page};
 use crate::core::core;
 use crate::services::presence::{PresenceMode, PresenceState};
 use crate::ui::w::*;
-use crate::util::{hm, spawn};
+use crate::util::spawn;
 use crate::window::Win;
-use gtk::{prelude::*, Align, CheckButton, Entry, SpinButton};
+use gtk::{glib, prelude::*, Align, CheckButton, Entry, SpinButton};
 
 pub fn presence(w: &'static Win) -> Page {
     let root = page_box(w, "Presencia", None, "more");
@@ -144,6 +144,53 @@ pub fn presence(w: &'static Win) -> Page {
         body.add_(&cfg_box);
     }
 
+    // Rostro de referencia (modo specific)
+    let face_box = vbox(6);
+    face_box.set_margin_top(8);
+    let face_status = label("Rostro de referencia: comprobando...", "dim small");
+    face_status.set_halign(Align::Start);
+    face_box.add_(&face_status);
+    let face_row = hbox(8);
+    let face_status_reg = face_status.clone();
+    let register_btn = button("act", &label("Registrar mi rostro", ""), "Captura un frame de la cámara y lo guarda como referencia", move || {
+        let st = face_status_reg.clone();
+        st.set_text("Capturando rostro... mira a la cámara");
+        crate::util::spawn_main(
+            || core().presence_capture_reference_face(),
+            move |res| {
+                match res {
+                    Ok(()) => st.set_text("Rostro de referencia: registrado ✓"),
+                    Err(e) => st.set_text(&format!("No se pudo registrar: {e}")),
+                }
+                core().changed("presence");
+            },
+        );
+    });
+    face_row.add_(&register_btn);
+
+    let face_status_test = face_status.clone();
+    let test_face_btn = button("act", &label("Probar detección", ""), "Hace una captura y te dice si detecta rostro", move || {
+        let st = face_status_test.clone();
+        st.set_text("Probando detección...");
+        crate::util::spawn_main(
+            || core().presence_test_detection(),
+            move |msg: String| {
+                st.set_text(&msg);
+            },
+        );
+    });
+    face_row.add_(&test_face_btn);
+
+    let face_status_clear = face_status.clone();
+    let clear_face_btn = button("act flat", &label("Borrar rostro", ""), "Elimina el rostro de referencia guardado", move || {
+        core().presence_clear_reference_face();
+        face_status_clear.set_text("Rostro de referencia: no registrado");
+        core().changed("presence");
+    });
+    face_row.add_(&clear_face_btn);
+    face_box.add_(&face_row);
+    body.add_(&face_box);
+
     // Controles
     let ctrl_box = hbox(10);
     ctrl_box.set_margin_top(8);
@@ -160,7 +207,7 @@ pub fn presence(w: &'static Win) -> Page {
     });
     ctrl_box.add_(&resume_btn);
 
-    let test_btn = button("act", &label("Probar bloqueo", ""), "Probar bloqueo de pantalla ahora", move || {
+    let test_btn = button("act flat", &label("Probar bloqueo", ""), "Probar bloqueo de pantalla ahora", move || {
         core().presence.lock_screen();
     });
     ctrl_box.add_(&test_btn);
@@ -169,15 +216,9 @@ pub fn presence(w: &'static Win) -> Page {
 
     // Información
     let info = multi(
-        "La detección de presencia usa la cámara para buscar rostros. \
-        Si no detecta nadie y no hay actividad de teclado/ratón durante el tiempo configurado, \
-        muestra una cuenta atrás y luego entra en modo fantasma (capturas cada 30s durante 1.5 min). \
-        Si tras eso aún no hay nadie, bloquea la pantalla. \
-        Movimiento de mouse o rostro detectado evitan el bloqueo. \
-        Videollamadas activas no cuentan como inactividad. \
-        Funciona solo en el horario y días configurados.",
+        "La detección de presencia usa la cámara para buscar rostros.         Si no detecta nadie y no hay actividad de teclado/ratón durante el tiempo configurado,         muestra una cuenta atrás y luego entra en modo fantasma (capturas periódicas).         Si tras eso aún no hay nadie, bloquea la pantalla.         Movimiento de mouse o rostro detectado evitan el bloqueo.         Videollamadas activas no cuentan como inactividad.         Funciona solo en el horario y días configurados.         Para el modo 'solo mi rostro' primero registra tu rostro con buena luz.",
         "dim small",
-        3,
+        4,
     );
     body.add_(&info);
 
@@ -225,6 +266,14 @@ pub fn presence(w: &'static Win) -> Page {
         let mode = core().presence_get_mode();
         mode_any_clone.set_active(mode == PresenceMode::Any);
         mode_specific_clone.set_active(mode == PresenceMode::Specific);
+
+        // Estado del rostro de referencia
+        let has_face = core().presence_has_reference_face();
+        face_status.set_text(if has_face {
+            "Rostro de referencia: registrado ✓"
+        } else {
+            "Rostro de referencia: no registrado (necesario para modo 'solo mi rostro')"
+        });
     };
 
     Page {

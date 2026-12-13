@@ -800,6 +800,26 @@ impl Core {
         self.presence.set_reference_face(mat);
     }
 
+    /// Captura y registra el rostro de referencia desde la cámara.
+    pub fn presence_capture_reference_face(&'static self) -> Result<(), String> {
+        self.presence.capture_reference_face()
+    }
+
+    /// Prueba la detección facial ahora y devuelve un mensaje.
+    pub fn presence_test_detection(&'static self) -> String {
+        self.presence.test_detection()
+    }
+
+    /// ¿Hay rostro de referencia registrado?
+    pub fn presence_has_reference_face(&'static self) -> bool {
+        self.presence.has_reference_face()
+    }
+
+    /// Borra el rostro de referencia.
+    pub fn presence_clear_reference_face(&'static self) {
+        self.presence.clear_reference_face();
+    }
+
     /// Devuelve el estado de cuota de cada proveedor de tokens.
     pub fn tokens_provider_quotas(&'static self) -> Vec<crate::services::tokens::ProviderQuota> {
         let r = &self.tokens.report.borrow();

@@ -241,7 +241,8 @@ fn deploy_row(d:&Deploy, sub:String, accent:Option<&'static str>, ic:&str) -> gt
 
 // ══════════════ Cuentas ══════════════
 fn build_acct(w:&'static Win, st:Shared) -> Page {
-    let root=shell(w,"Cuentas de GitHub","github",None);
+    let refresh = button("ctrl", &icon("view-refresh-symbolic"), "Actualizar cuentas", || { core().gh_accounts.load(); core().changed("github"); });
+    let root=shell(w,"Cuentas de GitHub","github",Some(refresh.upcast_ref()));
     let list=vbox(2); root.add_(&scroller(&list,300));
     let msg=multi("", "small",2); root.add_(&msg);
     let hint=hbox(8); hint.fill(&multi("Puedes tener varias cuentas con `gh auth login`. Elige cuál usa la isla; no se cambia la cuenta activa de tu terminal.", "dim small",2));
@@ -274,7 +275,8 @@ fn switch_account(st:&Shared, login:&str) {
 
 // ══════════════ Proyectos por cuenta ══════════════
 fn build_proj(w:&'static Win, st:Shared) -> Page {
-    let root=shell(w,"Proyectos","github",None);
+    let refresh = button("ctrl", &icon("view-refresh-symbolic"), "Actualizar proyectos", || { core().gh_accounts.load(); core().changed("github"); });
+    let root=shell(w,"Proyectos","github",Some(refresh.upcast_ref()));
     let title=multi("", "dim small",2); root.add_(&title); let list=vbox(2); root.add_(&scroller(&list,280));
     let row_in=hbox(6); row_in.set_margin_top(4); let entry=Entry::new(); entry.set_hexpand(true); entry.set_placeholder_text(Some("Ruta del proyecto, p. ej. ~/proyectos/api"));
     { let st=st.clone(); let e=entry.clone(); e.connect_changed(move |e| st.borrow_mut().add_path=e.text().to_string()); }
@@ -335,7 +337,15 @@ fn show_pr(p:Pr) { if let Some(st)=PAGE_ST.with(|x| x.borrow().clone()) { open_p
 fn open_pr_with(st:&Shared, p:Pr) { { let mut s=st.borrow_mut(); s.sel_pr=Some(p); s.pr_data=None; s.pr_err=String::new(); s.confirm=None; s.msgs.remove("ghpr"); } go("ghpr"); }
 
 fn build_repo(w:&'static Win, st:Shared) -> Page {
-    let root=shell(w,"Repo","github",None); let head=label("", "subtitle"); let sub=label("", "dim small"); let content=vbox(4);
+    let st_refresh = st.clone();
+    let refresh = button("ctrl", &icon("view-refresh-symbolic"), "Actualizar repo", move || { 
+        if let Some(s) = repo(&st_refresh) {
+            let p = s.path.clone();
+            reopen_branches(&st_refresh);
+            core().git.refresh(true);
+        }
+    });
+    let root=shell(w,"Repo","github",Some(refresh.upcast_ref())); let head=label("", "subtitle"); let sub=label("", "dim small"); let content=vbox(4);
     root.add_(&head); root.add_(&sub); root.add_(&content);
     let fill={ let st=st.clone(); let head=head.clone(); let sub=sub.clone(); let content=content.clone(); move || fill_repo(&st,&head,&sub,&content) };
     let st2=st.clone();
@@ -549,7 +559,24 @@ fn merge_finish(st:&Shared) { let Some(s)=repo(st) else { return }; say(st,"ghre
 
 // ══════════════ Una PR ══════════════
 fn build_pr(w:&'static Win, st:Shared) -> Page {
-    let root=shell(w,"Pull request","github",None); let container=vbox(4); root.add_(&container);
+    let st_refresh = st.clone();
+    let refresh = button("ctrl", &icon("view-refresh-symbolic"), "Actualizar PR", move || { 
+        let p = st_refresh.borrow().sel_pr.clone();
+        if let Some(p) = p {
+            let gh = core().github();
+            let st_inner = st_refresh.clone();
+            let p_clone = p.clone();
+            github::pr_detail(&gh, &p, move |d, e| {
+                let mut s = st_inner.borrow_mut();
+                if s.sel_pr.as_ref() == Some(&p_clone) {
+                    s.pr_data = d;
+                    s.pr_err = e;
+                }
+                core().changed("github");
+            });
+        }
+    });
+    let root=shell(w,"Pull request","github",Some(refresh.upcast_ref())); let container=vbox(4); root.add_(&container);
     let fill={ let st=st.clone(); let container=container.clone(); move || render_pr(&st,&container) };
     let st2=st.clone();
     Page { name:"ghpr", root, fill:Some(Box::new(fill)), watch:&["github","fold"],
@@ -618,7 +645,9 @@ fn pr_do(st:&Shared, action:&'static str, body_text:&str) {
 
 // ══════════════ Cambios (GitHub Desktop) ══════════════
 fn build_changes(w:&'static Win, st:Shared) -> Page {
-    let root=shell(w,"Cambios","ghrepo",None); let head=label("","subtitle"); root.add_(&head);
+    let st_refresh = st.clone();
+    let refresh = button("ctrl", &icon("view-refresh-symbolic"), "Actualizar cambios", move || { reload_changes(st_refresh.clone()); });
+    let root=shell(w,"Cambios","ghrepo",Some(refresh.upcast_ref())); let head=label("","subtitle"); root.add_(&head);
     let body=hbox(8); let left=vbox(4); let left_sc=scroller(&left,300); left_sc.set_size_request(260,-1); body.add_(&left_sc);
     let diff_lbl=multi("", "cmd",1); diff_lbl.set_selectable(true); let diff_sc=scroller(&diff_lbl,300); diff_sc.set_hexpand(true); diff_sc.set_vexpand(true); body.add_(&diff_sc); root.add_(&body);
     let commit_box=vbox(4); let title_e=Entry::new(); title_e.set_placeholder_text(Some("Título del commit")); title_e.set_text(&st.borrow().ch_title.clone());
@@ -678,7 +707,9 @@ fn do_commit_all(st:&Shared) { let Some(repo)=repo_path(st) else { return }; let
 
 // ══════════════ Historial ══════════════
 fn build_history(w:&'static Win, st:Shared) -> Page {
-    let root=shell(w,"Historial","ghrepo",None); let head=label("","subtitle"); root.add_(&head);
+    let st_refresh = st.clone();
+    let refresh = button("ctrl", &icon("view-refresh-symbolic"), "Actualizar historial", move || { reload_history(st_refresh.clone()); });
+    let root=shell(w,"Historial","ghrepo",Some(refresh.upcast_ref())); let head=label("","subtitle"); root.add_(&head);
     let body=hbox(8); let left=vbox(4); let left_sc=scroller(&left,330); left_sc.set_size_request(280,-1); body.add_(&left_sc);
     let diff_lbl=multi("", "cmd",1); diff_lbl.set_selectable(true); let diff_sc=scroller(&diff_lbl,330); diff_sc.set_hexpand(true); diff_sc.set_vexpand(true); body.add_(&diff_sc); root.add_(&body);
     let msg=multi("", "small",3); root.add_(&msg);
@@ -720,7 +751,8 @@ fn repo_changes(p:&str) -> u32 { core().git.repos().iter().find(|s| s.path==p).m
 
 // ══════════════ Clonar / añadir / crear ══════════════
 fn build_clone(w:&'static Win, st:Shared) -> Page {
-    let root=shell(w,"Clonar, añadir o crear","github",None); let container=vbox(4); root.add_(&container);
+    let refresh = button("ctrl", &icon("view-refresh-symbolic"), "Actualizar", || { core().gh_accounts.load(); core().changed("github"); });
+    let root=shell(w,"Clonar, añadir o crear","github",Some(refresh.upcast_ref())); let container=vbox(4); root.add_(&container);
     let fill={ let st=st.clone(); let container=container.clone(); move || render_clone(&st,&container) };
     Page { name:"ghclone", root, fill:Some(Box::new(fill)), watch:&["git","github","fold"], ..Default::default() }
 }
