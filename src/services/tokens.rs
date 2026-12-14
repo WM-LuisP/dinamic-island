@@ -309,11 +309,7 @@ impl Tokens {
 
         Self::walk_jsonl(&projects, &mut |path| {
             let content = fs::read_to_string(path).unwrap_or_default();
-            let mut session_title = Path::new(&path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string();
+            let session_title = claude_title(&content, path);
             let mut session_model = String::new();
             let mut session_input = 0u64;
             let mut session_output = 0u64;
@@ -331,7 +327,7 @@ impl Tokens {
                 if usage.is_null() || !usage.is_object() { continue; }
 
                 let ts = v["timestamp"].as_str().unwrap_or("");
-                let day = ts.get(..10).map(|s| s.to_string()).unwrap_or_else(|| today_ymd());
+                let day = parse_ts_secs(ts).map(local_ymd).unwrap_or_else(today_ymd);
                 let input = usage["input_tokens"].as_u64().unwrap_or(0);
                 let output = usage["output_tokens"].as_u64().unwrap_or(0);
                 let cache_read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
@@ -344,9 +340,6 @@ impl Tokens {
 
                 if let Some(m) = v["message"]["model"].as_str().or_else(|| v["model"].as_str()) {
                     if !m.is_empty() { session_model = m.to_string(); }
-                }
-                if let Some(t) = v["title"].as_str().or_else(|| v["aiTitle"].as_str()) {
-                    if !t.is_empty() { session_title = t.to_string(); }
                 }
 
                 let e = session_days.entry(day).or_default();
@@ -468,7 +461,7 @@ LIMIT 200;
             let updated_ms = arr[8].as_i64().unwrap_or(0);
             let created_ms = arr[9].as_i64().unwrap_or(0);
             let day_ms = if updated_ms > 0 { updated_ms } else { created_ms };
-            let day = ymd_from_unix(day_ms / 1000);
+            let day = local_ymd(day_ms / 1000);
 
             let e = by_day.entry(day.clone()).or_default();
             e.sessions += 1;
@@ -499,6 +492,31 @@ LIMIT 200;
     }
 }
 
+/// Título legible de una sesión de Claude Code: el puesto por el usuario (`customTitle`),
+/// el generado (`aiTitle`), el primer mensaje del usuario o, si no hay nada, carpeta + id corto.
+fn claude_title(content: &str, path: &str) -> String {
+    let (mut custom, mut ai, mut prompt) = (None, None, None);
+    for line in content.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if let Some(t) = v["customTitle"].as_str().filter(|t| !t.trim().is_empty()) { custom = Some(t.to_string()); }
+        if let Some(t) = v["aiTitle"].as_str().filter(|t| !t.trim().is_empty()) { ai = Some(t.to_string()); }
+        if prompt.is_none() && v["type"] == "user" {
+            let c = &v["message"]["content"];
+            let text = c.as_str().or_else(|| c.as_array()?.iter().find_map(|p| p["text"].as_str()));
+            // Se saltan comandos, avisos del sistema y resultados de herramientas.
+            if let Some(t) = text.filter(|t| !t.trim_start().starts_with('<') && !t.trim().is_empty()) {
+                prompt = Some(t.split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+        }
+    }
+    custom.or(ai).or(prompt).unwrap_or_else(|| {
+        let p = Path::new(path);
+        let id: String = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").chars().take(8).collect();
+        let dir = p.parent().and_then(|d| d.file_name()).and_then(|s| s.to_str()).unwrap_or("");
+        format!("{} · {id}", dir.rsplit('-').next().unwrap_or(dir))
+    })
+}
+
 /// Normaliza el campo `model` de OpenCode: a veces guarda JSON (`{"id":…,"providerID":…}`).
 /// Devuelve el `id` legible cuando existe; si no, el texto original.
 fn pretty_model(raw: &str) -> String {
@@ -521,7 +539,13 @@ pub fn today_ymd() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    ymd_from_unix(now)
+    local_ymd(now)
+}
+
+/// Fecha local (zona del sistema) de un timestamp unix: los días se cortan a medianoche local.
+pub fn local_ymd(secs: i64) -> String {
+    let off = glib::DateTime::now_local().map(|d| d.utc_offset().as_seconds()).unwrap_or(0);
+    ymd_from_unix(secs + off)
 }
 
 /// Convierte un timestamp unix (segundos) a YYYY-MM-DD (UTC).
@@ -538,8 +562,8 @@ fn civil_from_days(z: i64) -> String {
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
     let y = (yoe as i64) + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
-    let mp = (doy as i64) + if (doy as i64) < 306 { 31 + 28 + 2 } else { -306 + 2 + 31 }; // Mar-based month index
-    let d = mp - (153 * (mp / 61) + 2) / 5 + 1; // [1, 31]
+    let mp = ((5 * doy + 2) / 153) as i64; // mes contando desde marzo [0, 11]
+    let d = doy as i64 - (153 * mp + 2) / 5 + 1; // [1, 31]
     let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
     let year = y + if m <= 2 { 1 } else { 0 };
     format!("{year:04}-{m:02}-{d:02}")
@@ -570,6 +594,16 @@ fn week_start(today: &str) -> Option<String> {
     Some(civil_from_days(days - dow))
 }
 
+/// «lun 14 dic» a partir de YYYY-MM-DD; si no se puede leer, devuelve el texto tal cual.
+pub fn day_label(ymd: &str) -> String {
+    let p: Vec<i64> = ymd.split('-').filter_map(|s| s.parse().ok()).collect();
+    if p.len() != 3 || !(1..=12).contains(&p[1]) { return ymd.to_string(); }
+    const DIAS: [&str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"];
+    const MESES: [&str; 12] = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+    let dow = (days_from_civil(p[0], p[1], p[2]) + 3).rem_euclid(7) as usize;
+    format!("{} {} {}", DIAS[dow], p[2], MESES[p[1] as usize - 1])
+}
+
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = y - if m <= 2 { 1 } else { 0 };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -588,6 +622,39 @@ mod tests {
         assert_eq!(pretty_model(r#"{"id":"deepseek-v4.1-flash-free","providerID":"opencode"}"#), "deepseek-v4.1-flash-free");
         assert_eq!(pretty_model("claude-sonnet-4"), "claude-sonnet-4");
         assert_eq!(pretty_model(""), "opencode");
+    }
+
+    #[test]
+    fn ymd_from_unix_da_fecha_civil() {
+        for (secs, ymd) in [
+            (0, "1970-01-01"), (1797206400, "2026-12-14"), (1709164800, "2024-02-29"),
+            (1772323200, "2026-03-01"), (1769817600, "2026-01-31"), (978220800, "2000-12-31"),
+        ] {
+            assert_eq!(ymd_from_unix(secs), ymd);
+            assert_eq!(parse_ts_secs(&format!("{ymd}T00:00:00Z")), Some(secs));
+        }
+        assert_eq!(Tokens::week_start("2026-12-17").as_deref(), Some("2026-12-14"));
+        assert_eq!(Tokens::week_start("2026-12-14").as_deref(), Some("2026-12-14"));
+    }
+
+    #[test]
+    fn claude_title_prioriza_custom_ai_prompt_carpeta() {
+        let p = "/h/.claude/projects/-home-luis-Documentos-WM-Service/877408f3.jsonl";
+        let prompt = r#"{"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>"}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"arregla   la página\nde tokens"}]}}"#;
+        let ai = format!("{prompt}\n{}", r#"{"type":"ai-title","aiTitle":"Página de tokens"}"#);
+        let custom = format!("{ai}\n{}", r#"{"type":"custom-title","customTitle":"Mi sesión"}"#);
+        assert_eq!(claude_title(&custom, p), "Mi sesión");
+        assert_eq!(claude_title(&ai, p), "Página de tokens");
+        assert_eq!(claude_title(prompt, p), "arregla la página de tokens");
+        assert_eq!(claude_title("", p), "Service · 877408f3");
+    }
+
+    #[test]
+    fn day_label_en_espanol() {
+        assert_eq!(day_label("2026-12-14"), "lun 14 dic");
+        assert_eq!(day_label("2026-12-20"), "dom 20 dic");
+        assert_eq!(day_label("raro"), "raro");
     }
 
     #[test]

@@ -70,6 +70,6 @@ fn shots(dir: std::path::PathBuf) {
             step(dir, names);
         });
     }
-    let names = vec!["compact", "home", "more", "wifi", "bt", "usb", "timer", "pomo", "power", "notifs", "clip", "weather", "tasks", "system", "network", "downloads", "reminders", "fx", "record", "ms", "servers", "projects", "github"];
+    let names = vec!["compact", "home", "more", "wifi", "bt", "usb", "timer", "pomo", "power", "notifs", "clip", "weather", "tasks", "system", "network", "downloads", "reminders", "fx", "record", "ms", "servers", "projects", "github", "tokens"];
     util::after(5000, move || step(dir, names.into_iter()));
 }
